@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+
+# Salidas generadas (videos y keyframes exportados)
+output/
+*.mp4
+*.webm
+*.mov
+*.mkv
+*.avi
+*.npz
+
+# Modelos IA (ultralytics descarga yolov8n-pose.pt automáticamente al usarse)
+*.pt
+*.onnx
+
+# Editor / Sistema operativo
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
