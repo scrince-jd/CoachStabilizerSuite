@@ -1,137 +1,143 @@
 # Coach Stabilizer Suite (`v1.15`)
 
-Aplicación de escritorio (**PySide6 + OpenCV + SciPy**) y CLI en Python para **estabilización, rastreo y copia de movimiento** de *coaches* (bailarines) en flujos de edición de **Just Dance / JD Next**, con exportación directa de keyframes para **Adobe After Effects** (Español 9.0, Inglés 8.0 y scripts `.jsx` independientes del idioma) y renderizado de video con **FFmpeg / NVIDIA NVENC**.
+A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **pixel-perfect 2D/3D/AI-Pose stabilization, tracking, and motion copying** of dancers (*coaches*) in **Just Dance / JD Next** editing workflows, with direct keyframe export for **Adobe After Effects** (English 8.0, Spanish 9.0, and language-independent `.jsx` ExtendScript) and video rendering via **FFmpeg / NVIDIA NVENC**.
 
 ---
 
-## Características principales
+## Key Features
 
-- **Auto-estabilización inteligente (`stabilize_auto`):** selecciona automáticamente el modelo geométrico mínimo necesario (`2D Pura`, `Similitud`, `Afín` o `3D Completo / Homografía`) validando la ganancia real por Edge-ZNCC, con detección automática de cortes de cámara y calibración de confianza/suavizado.
-- **Sincronización visual automática:** calcula el desfase exacto en frames entre un video terminado HD y su referencia (sin requerir audio) y ofrece ajuste fino `±1 F` con vista superpuesta Magenta/Verde.
-- **Robusto ante efectos y transiciones difíciles:**
-  - **Oclusiones parciales opacas (`v1.15`):** alineador GN-IC anclado con ZNCC local por parche enmascarado para telones abriéndose/cerrándose, puertas, iris, *wipes* y *pop-ins*.
-  - **Intros y outros extremos (`v1.14`):** soporte para visibilidad ultra-baja en bordes y *coaches* oscuros o envueltos en humo/halo aditivo.
-  - **Efectos y sombras en primer plano (`v1.11`):** pulido robusto Tukey biweight IRLS y re-refinamiento secuencial en el modelo nativo.
-  - **Tramos cortos y entradas lejanas (`v1.13`):** detección de rotaciones/3D breves, recuperación en bordes parciales y *fly-ins* de gran escala.
-- **Estabilización sin RAW (`stabilize_2d_noraw`, `v1.12`):** utiliza **YOLOv8-Pose** y medición radial de *glow* (FWHM) con lectura de canal alfa nativo (`ProRes 4444`, `VP9 yuva420p`, `RGBA/BGRA`), soporte multi-coach, anclaje al piso/cadera y resampleo de FPS (`--fps 25`).
-- **Mini-editor gráfico (`PySide6`):** visor interactivo, línea de tiempo, gráfica de confianza, reparación/interpolación por tramo `[In-Out]`, importador/limpiador de `.txt` de After Effects, presets y cola de tareas.
-- **Exportación lista para After Effects y video:**
-  - Portapapeles / `.txt` (`Adobe After Effects 9.0 Keyframe Data` en español y `8.0` en inglés, con opción de escala X negativa para RAWs en espejo).
-  - `.jsx` (ExtendScript basado en `matchNames`, independiente del idioma de AE).
-  - Render `.mp4` (`h264_nvenc` / CPU), `.webm` (VP9) y `.mov` (ProRes) vía FFmpeg.
+- **Smart Auto-Stabilization (`stabilize_auto`):** automatically picks the simplest geometric model needed (`Pure 2D`, `Similarity`, `Affine`, or `Full 3D / Homography`) by validating real Edge-ZNCC gain on cached peak frames, with automatic camera-cut detection, adaptive confidence thresholding, and noise-calibrated smoothing.
+- **Automatic Visual Sync:** finds the exact frame offset between a finished HD video and its reference (no audio required), with `±1 F` fine-tuning and a live Magenta/Green overlay view.
+- **Robust Against Heavy VFX & Hard Transitions:**
+  - **Opaque partial occlusions (`v1.15`):** anchored GN-IC aligner using masked local patch ZNCC (`O(HW)` box filter) to lock through opening/closing curtains, doors, irises, wipes, and pop-ins.
+  - **Extreme intros & outros (`v1.14`):** handles ultra-low edge visibility (down to a few dozen coach pixels) and very dark coaches wrapped in additive smoke/halo bloom.
+  - **Foreground VFX & shadows (`v1.11`):** Tukey biweight IRLS refinement and native-DOF sequential re-refinement to reject flames, neon ribbons, dust, and partial shadows.
+  - **Short 3D/rotation segments & distant fly-ins (`v1.13`):** detects brief sustained rolls/3D motion (`<1%` of runtime), partial border entries/exits, and extreme zoom fly-ins (`<=16x`).
+- **No-RAW Stabilization (`stabilize_2d_noraw`, `v1.12`):** combines **YOLOv8-Pose** multi-coach tracking and radial *glow* FWHM thickness measurement with native alpha reading (`ProRes 4444`, `VP9 yuva420p`, `RGBA/BGRA`), floor/hip anchoring, silhouette cut reconciliation, and FPS resampling (`--fps 25`).
+- **Desktop Mini-Editor (`PySide6`):** dark-themed preview canvas, scrubbable timeline, interactive confidence graph, `[In-Out]` range repair/interpolation, AE `.txt` importer/cleaner, presets, and batch task queue.
+- **Ready for After Effects & Video Rendering:**
+  - Clipboard / `.txt` export: **English (`AE 8.0 — Corner Pin`)** by default and **Spanish (`AE 9.0 — Posicionar bordes`)** selectable via GUI or `--lang es`, plus negative X scale support for mirrored RAW footage.
+  - `.jsx` ExtendScript export using internal `matchNames` (100% language-independent in After Effects).
+  - Video rendering to `.mp4` (`h264_nvenc` / CPU), `.webm` (VP9), and `.mov` (ProRes) via FFmpeg.
 
 ---
 
-## Requisitos e instalación (Windows)
+## Requirements & Installation (Windows)
 
-- **Python 3.10+** (ejecutado con `py` en Windows).
-- **Dependencias base:** `PySide6`, `opencv-python`, `numpy`, `scipy`.
+- **Python 3.10+** (launched with `py` on Windows).
+- **Core dependencies:** `PySide6`, `opencv-python`, `numpy`, `scipy`.
 
-### Instalación rápida
+### Quick Install
 
-Ejecuta `instalar_dependencias.bat` o instala manualmente desde la terminal:
+Double-click `install_dependencies.bat` or run manually from PowerShell / CMD:
 
 ```powershell
 py -m pip install -r requirements.txt
 ```
 
-### Dependencias opcionales (recomendadas)
+### Optional Dependencies (Recommended)
 
-- **GPU NVIDIA (CUDA) + modo sin RAW (IA Pose):**
+- **NVIDIA GPU (CUDA) + No-RAW Mode (AI Pose):**
   ```powershell
   py -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
   py -m pip install ultralytics
   ```
-  > *Nota:* El modelo `yolov8n-pose.pt` no se incluye en el repositorio; `ultralytics` lo descarga automáticamente la primera vez que se usa el modo `stabilize_2d_noraw`.
-- **FFmpeg en el `PATH`:** necesario para renderizado acelerado **NVENC** (`.mp4`), `.webm` VP9, `.mov` ProRes, lectura de canal alfa nativo en `.mov` y recuperación de contenedores WebM con cabeceras dañadas.
+  > *Note:* `yolov8n-pose.pt` is not bundled in this repository; `ultralytics` downloads it automatically the first time `stabilize_2d_noraw` is used.
+- **FFmpeg on `PATH`:** required for hardware-accelerated **NVENC** rendering (`.mp4`), `.webm` VP9, `.mov` ProRes, native `.mov` alpha-channel decoding, and recovery of WebM containers with damaged headers.
 
 ---
 
-## Uso
+## Usage
 
-### Interfaz gráfica (GUI)
+### Graphical Interface (GUI)
 
 ```powershell
 py main.py
 ```
 
-Arrastra el video terminado HD y el video de referencia (*thumbnail* empaquetado `640x540` o RAW) y pulsa **Estabilizar / Procesar**.
+Drag and drop your finished HD video and reference video (e.g. a packed `640x540` thumbnail or RAW video), then click **Stabilize / Process**.
 
-### Línea de comandos (CLI)
+### Command-Line Interface (CLI)
 
-**Estabilización automática con referencia y render NVENC:**
+**Auto-stabilize with reference and render via NVENC:**
 
 ```powershell
-py main.py --target "video.hd.webm" --ref "video.thumbnail.webm" --render --name MiMapa_estabilizado
+py main.py --target "video.hd.webm" --ref "video.thumbnail.webm" --render --name MyMap_stabilized
 ```
 
-**Estabilización sin referencia (IA Pose + canal alfa, deduplicando a 25 fps):**
+**No-RAW stabilization (AI Pose + native alpha, deduplicating 30 fps to 25 fps):**
 
 ```powershell
 py main.py --target "coach_alpha.mov" --mode stabilize_2d_noraw --fps 25 --render
 ```
 
-**Opciones principales:**
+**Export keyframes for Spanish After Effects (9.0):**
 
-| Argumento | Descripción | Valores / Defecto |
+```powershell
+py main.py --target "video.hd.webm" --ref "video.thumbnail.webm" --lang es
+```
+
+**Main CLI Options:**
+
+| Flag | Description | Values / Default |
 | :--- | :--- | :--- |
-| `--target` | Video terminado HD (`.webm`, `.mp4`, `.mov`) | Obligatorio |
-| `--ref` | Video thumbnail empaquetado o RAW de referencia | Obligatorio salvo `stabilize_2d_noraw` |
-| `--mode` | Motor de rastreo / estabilización | `stabilize_auto` *(defecto)*, `stabilize_3d`, `stabilize_affine`, `stabilize_2d_ref`, `copy_2d`, `stabilize_2d_noraw` |
-| `--mask` | Tipo de máscara de la referencia | `auto`, `packed_2_3`, `auto_black`, `chroma_green`, `chroma_cyan`, `external_alpha`, `mov_alpha` |
-| `--smooth` | Nivel de suavizado | `auto` *(defecto)*, `off`, `soft`, `balanced`, `strong`, `ultra` |
-| `--offset-frames` | Desfase manual en frames (`+` = target adelantado) | Auto-sync si se omite |
-| `--conf` | Umbral manual de confianza | Auto-calibrado si se omite |
-| `--fps` | FPS de salida (`0` = nativo; ej. `25` para deduplicar `.mov` 30 fps) | `0` |
-| `--noraw-anchor` | Ancla en modo sin RAW | `floor` *(defecto)*, `hip` |
-| `--noraw-scale` | Estimación de escala en modo sin RAW | `hybrid` *(defecto)*, `bones`, `glow` |
-| `--lang` | Idioma del `.txt` de After Effects | `es` *(defecto)*, `en` |
-| `--render` | Renderiza también el video resultante | Desactivado |
-| `--ext` | Contenedor del render | `mp4` *(defecto)*, `webm`, `mov` |
-| `--out-dir` / `--name` | Carpeta y nombre base de salida | `./output` |
+| `--target` | Finished HD target video (`.webm`, `.mp4`, `.mov`) | Required |
+| `--ref` | Packed thumbnail or RAW reference video | Required except `stabilize_2d_noraw` |
+| `--mode` | Tracking / stabilization engine | `stabilize_auto` *(default)*, `stabilize_3d`, `stabilize_affine`, `stabilize_2d_ref`, `copy_2d`, `stabilize_2d_noraw` |
+| `--mask` | Reference mask format | `auto`, `packed_2_3`, `auto_black`, `chroma_green`, `chroma_cyan`, `external_alpha`, `mov_alpha` |
+| `--smooth` | Smoothing preset | `auto` *(default)*, `off`, `soft`, `balanced`, `strong`, `ultra` |
+| `--offset-frames` | Manual frame offset (`+` = target ahead) | Auto-sync when omitted |
+| `--conf` | Manual confidence threshold | Auto-calibrated when omitted |
+| `--fps` | Output FPS (`0` = native; e.g. `25` to deduplicate 30 fps `.mov`) | `0` |
+| `--noraw-anchor` | Anchor mode for no-RAW stabilization | `floor` *(default)*, `hip` |
+| `--noraw-scale` | Scale estimation for no-RAW mode | `hybrid` *(default)*, `bones`, `glow` |
+| `--lang` | After Effects `.txt` export language | `en` *(default)*, `es` |
+| `--render` | Also render the output video | Off |
+| `--ext` | Output video container | `mp4` *(default)*, `webm`, `mov` |
+| `--out-dir` / `--name` | Output directory and base filename | `./output` |
 
-Usa `py main.py --help` para ver la lista completa de flags (`--flip-h`, `--flip-v`, `--clahe`, `--gray`, `--no-repair`, `--no-cuts`, `--no-nvenc`, `--render-mode`, etc.).
+Run `py main.py --help` to see all options (`--flip-h`, `--flip-v`, `--clahe`, `--gray`, `--no-repair`, `--no-cuts`, `--no-nvenc`, `--render-mode`, etc.).
 
 ---
 
-## Estructura del proyecto
+## Project Structure
 
 ```text
 CoachStabilizerSuite/
-├── main.py                      # Punto de entrada GUI y CLI
-├── requirements.txt             # Dependencias Python
-├── instalar_dependencias.bat    # Instalador rápido para Windows
-├── LEEME.txt                    # Guía rápida e historial detallado de versiones
+├── main.py                      # GUI and CLI entry point
+├── requirements.txt             # Python dependencies
+├── install_dependencies.bat     # Quick Windows installer
+├── CHANGELOG.md                 # Quick guide and full version history
 ├── core/
-│   ├── ae_export.py             # Exportación After Effects (.txt ES/EN y .jsx)
-│   ├── auto_tune.py             # Auto-calibración de modelo, umbral y suavizado
-│   ├── engines.py               # Orquestación de modos y renderizado FFmpeg/NVENC
-│   ├── filters.py               # Suavizado adaptativo, anti-cortes y postproceso
-│   ├── glow.py                  # Medición radial FWHM de glow (JD Next)
-│   ├── hardware.py              # Detección de CPU, CUDA y NVENC
-│   ├── noraw.py                 # Motor sin RAW (YOLOv8-Pose, alfa nativo, cortes)
-│   ├── precise.py               # Alineadores GN-IC (IRLS, dark/halo, low-vis, oclusión)
-│   ├── presets.py               # Presets de configuración
-│   ├── sync.py                  # Sincronizador visual automático
-│   └── video_io.py              # Lectura/escritura de video, máscaras y WebM empaquetado
+│   ├── ae_export.py             # After Effects export (.txt EN 8.0 / ES 9.0 and .jsx)
+│   ├── auto_tune.py             # Auto-calibration for camera model, threshold & smoothing
+│   ├── engines.py               # Mode orchestration and FFmpeg/NVENC rendering
+│   ├── filters.py               # Adaptive smoothing, cut detection & post-processing
+│   ├── glow.py                  # Radial FWHM glow measurement (JD Next)
+│   ├── hardware.py              # CPU, CUDA, and NVENC detection
+│   ├── noraw.py                 # No-RAW engine (YOLOv8-Pose, native alpha, cut align)
+│   ├── precise.py               # GN-IC aligners (IRLS, dark/halo, low-vis, partial occ)
+│   ├── presets.py               # Built-in configuration presets
+│   ├── sync.py                  # Automatic visual sync engine
+│   └── video_io.py              # Video I/O, masks, and packed WebM decoding
 ├── ui/
-│   ├── main_window.py           # Ventana principal PySide6
-│   ├── preview_widget.py        # Visor con modos de mezcla / diferencia
-│   ├── timeline_widget.py       # Línea de tiempo y gráfica de confianza
-│   ├── theme.py                 # Tema oscuro
-│   └── workers.py               # Hilos de trabajo y cola de tareas
-└── docs/                        # Documentación técnica de arquitectura y formatos
+│   ├── main_window.py           # PySide6 main window
+│   ├── preview_widget.py        # Preview widget with blend / diff modes
+│   ├── timeline_widget.py       # Timeline scrubber and confidence graph
+│   ├── theme.py                 # Dark stylesheet theme
+│   └── workers.py               # Background worker threads and task queue
+└── docs/                        # Technical architecture and format specs
 ```
 
 ---
 
-## Historial y documentación
+## Version History & Documentation
 
-- **Changelog completo (`v1.0` → `v1.15`):** ver [`LEEME.txt`](LEEME.txt).
-- **Documentación técnica (`docs/`):**
-  - [`docs/README.md`](docs/README.md) — Índice general
-  - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Arquitectura y módulos
-  - [`docs/AFTER_EFFECTS_SPEC.md`](docs/AFTER_EFFECTS_SPEC.md) — Especificación de keyframes ES 9.0 / EN 8.0 y `.jsx`
-  - [`docs/VIDEO_FORMATS_AND_MASKS.md`](docs/VIDEO_FORMATS_AND_MASKS.md) — Formatos `.webm` empaquetados (`640x540`), `.mov` alfa y máscaras
-  - [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md) — Contexto del proyecto y flujo de trabajo
-  - [`docs/KNOWN_ISSUES_AND_ROADMAP.md`](docs/KNOWN_ISSUES_AND_ROADMAP.md) — Notas y hoja de ruta
+- **Full Changelog (`v1.2` → `v1.15`):** see [`CHANGELOG.md`](CHANGELOG.md).
+- **Technical Documentation (`docs/`):**
+  - [`docs/README.md`](docs/README.md) — Documentation index
+  - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Module architecture and data flow
+  - [`docs/AFTER_EFFECTS_SPEC.md`](docs/AFTER_EFFECTS_SPEC.md) — After Effects EN 8.0 / ES 9.0 & `.jsx` specs
+  - [`docs/VIDEO_FORMATS_AND_MASKS.md`](docs/VIDEO_FORMATS_AND_MASKS.md) — Packed `640x540` `.webm`, `.mov` alpha & masks
+  - [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md) — Project background and workflow context
+  - [`docs/KNOWN_ISSUES_AND_ROADMAP.md`](docs/KNOWN_ISSUES_AND_ROADMAP.md) — Known issues and roadmap

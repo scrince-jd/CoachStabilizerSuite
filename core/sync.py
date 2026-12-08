@@ -73,7 +73,7 @@ def _read_frames_by_indices(path: str, indices: List[int], stop_check=None) -> D
         idx = 0
         while idx <= max_i:
             if stop_check and stop_check():
-                raise InterruptedError("Sincronización cancelada.")
+                raise InterruptedError("Synchronization canceled.")
             if idx in need:
                 ok, fr = cap.read()
                 if not ok:
@@ -202,7 +202,7 @@ def detect_video_offset(
     if not cap_fin.isOpened() or not cap_ref.isOpened():
         cap_fin.release()
         cap_ref.release()
-        raise FileNotFoundError("No se pudo abrir el video terminado o el video de referencia.")
+        raise FileNotFoundError("Could not open the final video or the reference video.")
 
     w_fin = int(cap_fin.get(cv2.CAP_PROP_FRAME_WIDTH))
     h_fin = int(cap_fin.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -227,14 +227,14 @@ def detect_video_offset(
     frames_obj = [int(round((anchor_ref_sec + dt) * fps_ref)) for dt in offsets_ancla]
     max_frame_ref = max(frames_obj) + int(round(5.0 * fps_ref))
 
-    log(f"Sincronizador: extrayendo 5 poses ancla de referencia (~{anchor_ref_sec:.1f}s)...")
+    log(f"Sync: extracting 5 reference anchor poses (~{anchor_ref_sec:.1f}s)...")
     anclas: List[dict] = []
     idx_ref = 0
     sig = 0
     try:
         while idx_ref <= max_frame_ref and sig < len(frames_obj):
             if stop_check and stop_check():
-                raise InterruptedError("Sincronización cancelada.")
+                raise InterruptedError("Synchronization canceled.")
             if idx_ref < frames_obj[sig]:
                 if not cap_ref.grab():
                     break
@@ -285,7 +285,7 @@ def detect_video_offset(
         cap_ref.release()
 
     if not anclas:
-        raise RuntimeError("No se encontraron poses visibles en el video de referencia. Revisa el tipo de máscara.")
+        raise RuntimeError("No visible poses found in the reference video. Check the mask mode.")
 
     # ---- Vía rápida en 2 etapas: primero diff_f ± 1 (3 desfases), luego ampliar a diff_f ± 2 y 0 ± 2 ----
     if progress_cb:
@@ -309,7 +309,7 @@ def detect_video_offset(
             if float(np.median(stds)) < 8.0 and dur_ref > anchor_ref_sec + 18.0:
                 alt_anchor = min(dur_ref - 10.0, max(anchor_ref_sec + 22.0, dur_ref * 0.35))
                 if abs(alt_anchor - anchor_ref_sec) >= 8.0:
-                    log(f"Sincronizador: tramo ~{anchor_ref_sec:.0f}s muy oscuro; reintentando anclas en ~{alt_anchor:.0f}s...")
+                    log(f"Sync: segment at ~{anchor_ref_sec:.0f}s is too dark; retrying anchors at ~{alt_anchor:.0f}s...")
                     return detect_video_offset(
                         video_target, video_ref, mask_mode=mask_mode,
                         anchor_ref_sec=alt_anchor, search_range_sec=search_range_sec,
@@ -387,7 +387,7 @@ def detect_video_offset(
             ini_target = max(0.0, mejor_dt)
             ini_ref = max(0.0, -mejor_dt)
             log(
-                f"Desfase detectado (vía rápida) en {time.perf_counter() - t0:.1f}s: "
+                f"Offset detected (fast path) in {time.perf_counter() - t0:.1f}s: "
                 f"{mejor_dt:+.4f}s ({best_off:+d} frames | ZNCC={best_cc:.4f} | {best_inl} inliers)"
             )
             return ini_target, ini_ref, best_inl
@@ -457,7 +457,7 @@ def detect_video_offset(
                     ini_target = max(0.0, mejor_dt)
                     ini_ref = max(0.0, -mejor_dt)
                     log(
-                        f"Desfase detectado (vía intermedia ±{mid_rad}F) en {time.perf_counter() - t0:.1f}s: "
+                        f"Offset detected (medium path ±{mid_rad}F) in {time.perf_counter() - t0:.1f}s: "
                         f"{mejor_dt:+.4f}s ({m_best:+d} frames | ZNCC={m_cc:.4f} | {m_inl} inliers)"
                     )
                     return ini_target, ini_ref, m_inl
@@ -470,14 +470,14 @@ def detect_video_offset(
     f_fin_min = int(round(t_fin_min * fps_fin))
     f_fin_max = int(round(t_fin_max * fps_fin))
 
-    log(f"Sincronizador: buscando en ventana [{t_fin_min:.1f}s - {t_fin_max:.1f}s] del video terminado...")
+    log(f"Sync: searching window [{t_fin_min:.1f}s - {t_fin_max:.1f}s] in final video...")
     cap_fin = cv2.VideoCapture(video_target)
     buffer_fin: List[Tuple[int, np.ndarray, np.ndarray]] = []
     idx_fin = 0
     try:
         while idx_fin <= f_fin_max:
             if stop_check and stop_check():
-                raise InterruptedError("Sincronización cancelada.")
+                raise InterruptedError("Synchronization canceled.")
             if idx_fin < f_fin_min:
                 if not cap_fin.grab():
                     break
@@ -494,7 +494,7 @@ def detect_video_offset(
         cap_fin.release()
 
     if not buffer_fin:
-        raise RuntimeError("No se pudieron leer fotogramas en la ventana de búsqueda del video terminado.")
+        raise RuntimeError("Could not read frames in the search window of the final video.")
 
     f0_buf = buffer_fin[0][0]
     cache_sift_y: Dict[int, tuple] = {}
@@ -534,7 +534,7 @@ def detect_video_offset(
         step_i = 0
         for pos in range(0, len(buffer_fin), 2):
             if stop_check and stop_check():
-                raise InterruptedError("Sincronización cancelada.")
+                raise InterruptedError("Synchronization canceled.")
             df_cand = buffer_fin[pos][0] - f_ref_a
             dt = df_cand / fps_fin
             if -search_range_sec <= dt <= search_range_sec:
@@ -550,14 +550,14 @@ def detect_video_offset(
 
     # 2) Respaldo Edge-SIFT (thumbnails recolorizados / sin color grading / inversión R↔B)
     if not picos or picos[0][0] < 14:
-        log("Sincronizador: pocos puntos SIFT en gris; probando Edge-SIFT (tolerante a recolor)...")
+        log("Sync: few grayscale SIFT keypoints; trying Edge-SIFT (recolor-tolerant)...")
         used_edge_mode = True
         e_cands: List[Tuple[float, int]] = []
         a0 = anclas[0]
         f_ref_0 = int(round(a0["t_ref"] * fps_fin))
         for pos in range(0, len(buffer_fin), 2):
             if stop_check and stop_check():
-                raise InterruptedError("Sincronización cancelada.")
+                raise InterruptedError("Synchronization canceled.")
             df_cand = buffer_fin[pos][0] - f_ref_0
             dt = df_cand / fps_fin
             if -search_range_sec <= dt <= search_range_sec:
@@ -569,14 +569,14 @@ def detect_video_offset(
 
     # 3) Respaldo extremo: coincidencia multi-escala de bordes a 240px (si el vestuario carece de textura SIFT)
     if not picos:
-        log("Sincronizador: activando búsqueda multi-escala por bordes (240px)...")
+        log("Sync: enabling multi-scale edge search (240px)...")
         used_edge_mode = True
         tpl_cands: List[Tuple[float, int]] = []
         a0 = anclas[0]
         f_ref_0 = int(round(a0["t_ref"] * fps_fin))
         for pos in range(0, len(buffer_fin), 2):
             if stop_check and stop_check():
-                raise InterruptedError("Sincronización cancelada.")
+                raise InterruptedError("Synchronization canceled.")
             df_cand = buffer_fin[pos][0] - f_ref_0
             dt = df_cand / fps_fin
             if -search_range_sec <= dt <= search_range_sec:
@@ -586,7 +586,7 @@ def detect_video_offset(
         picos = _collect_peaks(tpl_cands, max_peaks=6)
 
     if not picos:
-        raise RuntimeError("No se encontró coincidencia clara. Aumenta el rango de búsqueda o prueba con CLAHE.")
+        raise RuntimeError("No clear match found. Increase the search range or try enabling CLAHE.")
 
     # Refinar los 6 picos al frame exacto usando ZNCC (max Y/RGB) + inliers sobre las 5 poses ancla
     best_key = (-1.0, -1)
@@ -627,7 +627,7 @@ def detect_video_offset(
     ini_target = max(0.0, mejor_dt)
     ini_ref = max(0.0, -mejor_dt)
     log(
-        f"Desfase detectado en {time.perf_counter() - t0:.1f}s: {mejor_dt:+.4f}s "
+        f"Offset detected in {time.perf_counter() - t0:.1f}s: {mejor_dt:+.4f}s "
         f"({best_df:+d} frames | ZNCC={best_key[0]:.4f} | {best_key[1]} inliers)"
     )
     return ini_target, ini_ref, int(best_key[1])

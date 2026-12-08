@@ -71,25 +71,25 @@ from ui.timeline_widget import ConfidenceTimeline
 from ui.workers import QueueItem, QueueWorker, RenderWorker, SyncWorker, TrackWorker
 
 
-VIDEO_FILTER = "Videos (*.mp4 *.webm *.mov *.mkv *.avi);;Todos (*.*)"
+VIDEO_FILTER = "Videos (*.mp4 *.webm *.mov *.mkv *.avi);;All Files (*.*)"
 VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv", ".avi")
 
 MODE_ITEMS = [
-    ("stabilize_auto", "Auto: Thumbnail / Ref (detecta 2D o 3D)"),
-    ("stabilize_3d", "Estabilizar 3D (Forzar Posicionar bordes)"),
-    ("stabilize_affine", "Estabilizar Afín (Sin perspectiva 3D)"),
-    ("stabilize_2d_ref", "Estabilizar 2D (Forzar Posición + Escala)"),
-    ("copy_2d", "Copiar movimiento 2D (RAW arriba del Terminado)"),
-    ("stabilize_2d_noraw", "Estabilizar sin RAW (JD Next Glow / IA Pose)"),
+    ("stabilize_auto", "Auto: Thumbnail / Ref (detects 2D or 3D)"),
+    ("stabilize_3d", "Stabilize 3D (Force Corner Pin)"),
+    ("stabilize_affine", "Stabilize Affine (No 3D perspective)"),
+    ("stabilize_2d_ref", "Stabilize 2D (Force Position + Scale)"),
+    ("copy_2d", "Copy 2D motion (RAW over Target)"),
+    ("stabilize_2d_noraw", "Stabilize without RAW (JD Next Glow / AI Pose)"),
 ]
 
 VIEW_MODES = [
-    ("stabilized", "Resultado Estabilizado"),
-    ("overlay", "Mezcla con Referencia / RAW"),
-    ("diff", "Diferencia ×2 vs Referencia"),
-    ("aligned_mg", "Comprobar alineación (Magenta / Verde)"),
-    ("sync_overlay", "Sincronización cruda (Magenta / Verde)"),
-    ("mask_check", "Comprobar Máscara"),
+    ("stabilized", "Stabilized Result"),
+    ("overlay", "Blend with Reference / RAW"),
+    ("diff", "Difference ×2 vs Reference"),
+    ("aligned_mg", "Alignment check (Magenta / Green)"),
+    ("sync_overlay", "Raw sync (Magenta / Green)"),
+    ("mask_check", "Mask check"),
 ]
 
 
@@ -97,7 +97,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app_dir: str):
         super().__init__()
         self.app_dir = app_dir
-        self.setWindowTitle("Coach Stabilizer Suite v1.15 — Estabilizador Auto-Calibrado 2D / 3D / JD Next")
+        self.setWindowTitle("Coach Stabilizer Suite v1.15 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
         self.resize(1420, 860)
         self.setStyleSheet(DARK_QSS)
         self.setAcceptDrops(True)
@@ -124,8 +124,8 @@ class MainWindow(QMainWindow):
         self._load_presets_combo()
         self._update_mode_ui()
         self._update_smooth_ui()
-        self._log(f"Hardware detectado: {self.hw.summary()}")
-        self._log("Consejo: arrastra el video HD y el thumbnail a la ventana y pulsa 'Estabilizar / Procesar'.")
+        self._log(f"Detected hardware: {self.hw.summary()}")
+        self._log("Tip: drag and drop the HD video and thumbnail into the window and click 'Stabilize / Process'.")
 
     # -------------------- Drag & Drop --------------------
 
@@ -191,19 +191,19 @@ class MainWindow(QMainWindow):
         self.preset_combo.setMinimumWidth(260)
         top_bar.addWidget(self.preset_combo)
 
-        btn_load_p = QPushButton("Cargar")
+        btn_load_p = QPushButton("Load")
         btn_load_p.clicked.connect(self._apply_selected_preset)
         top_bar.addWidget(btn_load_p)
 
-        btn_save_p = QPushButton("Guardar...")
+        btn_save_p = QPushButton("Save...")
         btn_save_p.clicked.connect(self._save_current_preset)
         top_bar.addWidget(btn_save_p)
 
-        btn_del_p = QPushButton("Borrar")
+        btn_del_p = QPushButton("Delete")
         btn_del_p.clicked.connect(self._delete_selected_preset)
         top_bar.addWidget(btn_del_p)
 
-        btn_import_txt = QPushButton("Importar .TXT")
+        btn_import_txt = QPushButton("Import .TXT")
         btn_import_txt.clicked.connect(self._import_ae_txt)
         top_bar.addWidget(btn_import_txt)
 
@@ -224,19 +224,19 @@ class MainWindow(QMainWindow):
         left_scroll.setWidget(left_container)
 
         # Paso 1: Videos
-        grp_files = QGroupBox("1. Videos (puedes arrastrarlos aquí)")
+        grp_files = QGroupBox("1. Videos (drag & drop supported)")
         f_files = QVBoxLayout(grp_files)
         f_files.setSpacing(6)
 
         self.ed_target = QLineEdit()
-        self.ed_target.setPlaceholderText("Video terminado HD (.webm / .mp4 / .mov)")
-        f_files.addLayout(self._file_row("Terminado:", self.ed_target, self._browse_target))
+        self.ed_target.setPlaceholderText("Target Video (HD) (.webm / .mp4 / .mov)")
+        f_files.addLayout(self._file_row("Target:", self.ed_target, self._browse_target))
 
         self.ed_ref = QLineEdit()
-        self.ed_ref.setPlaceholderText("Thumbnail empaquetado o video RAW")
+        self.ed_ref.setPlaceholderText("Reference Video (Packed Thumbnail / RAW)")
         f_files.addLayout(self._file_row("Thumb / Ref:", self.ed_ref, self._browse_ref))
 
-        self.lbl_auto_info = QLabel("Carga ambos videos: la máscara y el desfase se detectan solos.")
+        self.lbl_auto_info = QLabel("Load both videos: mask and sync offset are detected automatically.")
         self.lbl_auto_info.setWordWrap(True)
         self.lbl_auto_info.setStyleSheet("color: #8c96a8; font-size: 11px;")
         f_files.addWidget(self.lbl_auto_info)
@@ -244,7 +244,7 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(grp_files)
 
         # Paso 2: Modo, suavizado y sincronización
-        grp_mode = QGroupBox("2. Modo y Sincronización")
+        grp_mode = QGroupBox("2. Mode & Sync")
         f_mode = QFormLayout(grp_mode)
         f_mode.setSpacing(6)
 
@@ -254,7 +254,7 @@ class MainWindow(QMainWindow):
         for k, label in MODE_ITEMS:
             self.cmb_mode.addItem(label, k)
         self.cmb_mode.currentIndexChanged.connect(self._update_mode_ui)
-        f_mode.addRow("Modo:", self.cmb_mode)
+        f_mode.addRow("Mode:", self.cmb_mode)
 
         self.cmb_smooth_quick = QComboBox()
         self.cmb_smooth_quick.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -263,11 +263,11 @@ class MainWindow(QMainWindow):
             self.cmb_smooth_quick.addItem(lbl, k)
         self.cmb_smooth_quick.setCurrentIndex(self.cmb_smooth_quick.findData("auto"))
         self.cmb_smooth_quick.currentIndexChanged.connect(self._on_quick_smooth_changed)
-        f_mode.addRow("Suavizado:", self.cmb_smooth_quick)
+        f_mode.addRow("Smoothing:", self.cmb_smooth_quick)
 
-        self.chk_auto_sync = QCheckBox("Sincronizar desfase automáticamente al procesar")
+        self.chk_auto_sync = QCheckBox("Auto-Sync offset when processing")
         self.chk_auto_sync.setChecked(True)
-        self.chk_auto_sync.setToolTip("Detecta el frame exacto de inicio antes de estabilizar (~2-3 s en vía rápida).")
+        self.chk_auto_sync.setToolTip("Detects the exact starting frame before stabilizing (~2-3 s fast path).")
         f_mode.addRow("", self.chk_auto_sync)
 
         # Fila compacta de sincronización rápida
@@ -286,7 +286,7 @@ class MainWindow(QMainWindow):
         btn_p1 = QPushButton("+1F")
         btn_p1.setFixedWidth(38)
         btn_p1.clicked.connect(lambda: self._nudge_sync(1))
-        self.btn_detect_sync = QPushButton("Detectar")
+        self.btn_detect_sync = QPushButton("Detect")
         self.btn_detect_sync.clicked.connect(self._start_sync_detection)
         r_sync.addWidget(btn_m1)
         r_sync.addWidget(btn_p1)
@@ -294,52 +294,52 @@ class MainWindow(QMainWindow):
         self.w_sync_row = QWidget()
         r_sync.setContentsMargins(0, 0, 0, 0)
         self.w_sync_row.setLayout(r_sync)
-        f_mode.addRow("Inicio HD:", self.w_sync_row)
+        f_mode.addRow("HD Start:", self.w_sync_row)
 
         # Controles exclusivos de Sin RAW (solo visibles en ese modo)
         self.cmb_noraw = QComboBox()
-        self.cmb_noraw.addItem("Anclado al piso (conserva saltos)", "floor")
-        self.cmb_noraw.addItem("Cadera fija al centro", "hip")
-        self.lbl_noraw = QLabel("Ancla sin RAW:")
+        self.cmb_noraw.addItem("Floor-anchored (preserves jumps)", "floor")
+        self.cmb_noraw.addItem("Hip locked to center", "hip")
+        self.lbl_noraw = QLabel("No-RAW anchor:")
         f_mode.addRow(self.lbl_noraw, self.cmb_noraw)
 
         self.cmb_noraw_scale = QComboBox()
-        self.cmb_noraw_scale.addItem("Híbrido: Huesos + Glow (JD Next)", "hybrid")
-        self.cmb_noraw_scale.addItem("Solo Glow / Contorno (JD Next)", "glow")
-        self.cmb_noraw_scale.addItem("Solo Huesos (IA Pose)", "bones")
-        self.lbl_noraw_scale = QLabel("Escala sin RAW:")
+        self.cmb_noraw_scale.addItem("Hybrid: Bones + Glow (JD Next)", "hybrid")
+        self.cmb_noraw_scale.addItem("Glow / Outline only (JD Next)", "glow")
+        self.cmb_noraw_scale.addItem("Bones only (AI Pose)", "bones")
+        self.lbl_noraw_scale = QLabel("No-RAW scale:")
         f_mode.addRow(self.lbl_noraw_scale, self.cmb_noraw_scale)
 
         # Espejo horizontal rápido (visible en copy_2d o desde avanzados)
-        self.chk_flip_h = QCheckBox("Voltear RAW horizontal (Espejo)")
-        self.chk_flip_h.setToolTip("Actívalo si el RAW se grabó en espejo respecto al video terminado.")
+        self.chk_flip_h = QCheckBox("Flip RAW horizontally (Mirror)")
+        self.chk_flip_h.setToolTip("Enable if the RAW was recorded mirrored relative to the target video.")
         self.chk_flip_h.stateChanged.connect(self._on_flip_changed)
         f_mode.addRow("", self.chk_flip_h)
 
         left_layout.addWidget(grp_mode)
 
         # Paso 3: Procesar
-        grp_run = QGroupBox("3. Ejecutar")
+        grp_run = QGroupBox("3. Run")
         f_run = QVBoxLayout(grp_run)
         f_run.setSpacing(6)
 
-        self.btn_run = QPushButton("▶ Estabilizar / Procesar Ahora")
+        self.btn_run = QPushButton("▶ Stabilize / Process")
         self.btn_run.setObjectName("PrimaryBtn")
         self.btn_run.setMinimumHeight(38)
         self.btn_run.clicked.connect(self._start_processing)
         f_run.addWidget(self.btn_run)
 
         row_r2 = QHBoxLayout()
-        self.btn_reprocess = QPushButton("Reprocesar [In-Out]")
+        self.btn_reprocess = QPushButton("Reprocess [In-Out]")
         self.btn_reprocess.clicked.connect(self._reprocess_selected_slice)
         row_r2.addWidget(self.btn_reprocess)
 
-        self.btn_add_queue = QPushButton("+ A la Cola")
+        self.btn_add_queue = QPushButton("+ Add to Queue")
         self.btn_add_queue.clicked.connect(self._add_to_queue)
         row_r2.addWidget(self.btn_add_queue)
         f_run.addLayout(row_r2)
 
-        self.btn_stop = QPushButton("⏹ Detener proceso actual")
+        self.btn_stop = QPushButton("⏹ Stop current task")
         self.btn_stop.setObjectName("DangerBtn")
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self._stop_active_worker)
@@ -349,7 +349,7 @@ class MainWindow(QMainWindow):
 
         # Panel colapsable: Ajustes avanzados
         self.btn_toggle_adv = QToolButton()
-        self.btn_toggle_adv.setText("Ajustes avanzados (máscara, 2D, tramo)")
+        self.btn_toggle_adv.setText("Advanced settings (mask, 2D, range)")
         self.btn_toggle_adv.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_toggle_adv.setCheckable(True)
         self.btn_toggle_adv.setChecked(False)
@@ -375,23 +375,23 @@ class MainWindow(QMainWindow):
             self.cmb_mask.addItem(label, k)
         self.cmb_mask.setCurrentIndex(self.cmb_mask.findData("packed_2_3"))
         self.cmb_mask.currentIndexChanged.connect(lambda _: self._refresh_preview_current_frame())
-        f_adv.addRow("Tipo máscara:", self.cmb_mask)
+        f_adv.addRow("Mask type:", self.cmb_mask)
 
         self.ed_ext_mask = QLineEdit()
-        self.ed_ext_mask.setPlaceholderText("Solo con 'Video máscara aparte'")
+        self.ed_ext_mask.setPlaceholderText("Only with external mask mode")
         w_ext = QWidget()
         l_ext = self._file_row("", self.ed_ext_mask, self._browse_ext_mask, label_w=0)
         l_ext.setContentsMargins(0, 0, 0, 0)
         w_ext.setLayout(l_ext)
-        f_adv.addRow("Máscara ext:", w_ext)
+        f_adv.addRow("Ext. mask:", w_ext)
 
         self.spn_black = QSpinBox()
         self.spn_black.setRange(1, 100)
         self.spn_black.setValue(15)
         self.spn_black.valueChanged.connect(lambda _: self._refresh_preview_current_frame())
-        f_adv.addRow("Umbral negro:", self.spn_black)
+        f_adv.addRow("Black thresh.:", self.spn_black)
 
-        self.chk_flip_v = QCheckBox("Voltear referencia vertical")
+        self.chk_flip_v = QCheckBox("Flip reference vertically")
         self.chk_flip_v.stateChanged.connect(self._on_flip_changed)
         f_adv.addRow("", self.chk_flip_v)
 
@@ -401,7 +401,7 @@ class MainWindow(QMainWindow):
         self.dsp_start_ref.setSingleStep(0.04)
         self.dsp_start_ref.setSuffix(" s")
         self.dsp_start_ref.valueChanged.connect(self._on_sync_changed)
-        f_adv.addRow("Inicio Ref:", self.dsp_start_ref)
+        f_adv.addRow("Ref Start:", self.dsp_start_ref)
 
         r_s3 = QHBoxLayout()
         r_s3.setContentsMargins(0, 0, 0, 0)
@@ -413,13 +413,13 @@ class MainWindow(QMainWindow):
         self.dsp_sync_range.setRange(2.0, 120.0)
         self.dsp_sync_range.setValue(20.0)
         self.dsp_sync_range.setMaximumWidth(74)
-        r_s3.addWidget(QLabel("Ancla"))
+        r_s3.addWidget(QLabel("Anchor"))
         r_s3.addWidget(self.dsp_sync_anchor)
-        r_s3.addWidget(QLabel("Rango ±s"))
+        r_s3.addWidget(QLabel("Range ±s"))
         r_s3.addWidget(self.dsp_sync_range)
         w_s3 = QWidget()
         w_s3.setLayout(r_s3)
-        f_adv.addRow("Sync manual:", w_s3)
+        f_adv.addRow("Manual sync:", w_s3)
 
         # Parámetros 2D (se ocultan en modos 3D/Afín/Sin RAW)
         row_sc = QHBoxLayout()
@@ -439,15 +439,15 @@ class MainWindow(QMainWindow):
         self.dsp_sstep.setSingleStep(0.01)
         self.dsp_sstep.setValue(0.02)
         self.dsp_sstep.setMaximumWidth(60)
-        row_sc.addWidget(QLabel("Mín"))
+        row_sc.addWidget(QLabel("Min"))
         row_sc.addWidget(self.dsp_smin)
-        row_sc.addWidget(QLabel("Máx"))
+        row_sc.addWidget(QLabel("Max"))
         row_sc.addWidget(self.dsp_smax)
-        row_sc.addWidget(QLabel("Paso"))
+        row_sc.addWidget(QLabel("Step"))
         row_sc.addWidget(self.dsp_sstep)
         self.w_2d_sc = QWidget()
         self.w_2d_sc.setLayout(row_sc)
-        self.lbl_2d_sc = QLabel("Escala 2D:")
+        self.lbl_2d_sc = QLabel("2D Scale:")
         f_adv.addRow(self.lbl_2d_sc, self.w_2d_sc)
 
         row_mrg = QHBoxLayout()
@@ -461,32 +461,32 @@ class MainWindow(QMainWindow):
         self.spn_radius.setRange(4, 40)
         self.spn_radius.setValue(10)
         self.spn_radius.setMaximumWidth(64)
-        row_mrg.addWidget(QLabel("Margen"))
+        row_mrg.addWidget(QLabel("Margin"))
         row_mrg.addWidget(self.spn_margin)
-        row_mrg.addWidget(QLabel("Radio"))
+        row_mrg.addWidget(QLabel("Radius"))
         row_mrg.addWidget(self.spn_radius)
         self.w_2d_mrg = QWidget()
         self.w_2d_mrg.setLayout(row_mrg)
-        self.lbl_2d_mrg = QLabel("Búsqueda 2D:")
+        self.lbl_2d_mrg = QLabel("2D Search:")
         f_adv.addRow(self.lbl_2d_mrg, self.w_2d_mrg)
 
         self.dsp_fine_res = QDoubleSpinBox()
         self.dsp_fine_res.setRange(0.30, 1.00)
         self.dsp_fine_res.setSingleStep(0.05)
         self.dsp_fine_res.setValue(0.50)
-        self.dsp_fine_res.setToolTip("Tope de escala de referencia (los thumbnails 640x360 se usan siempre en su resolución nativa).")
-        f_adv.addRow("Tope ref:", self.dsp_fine_res)
+        self.dsp_fine_res.setToolTip("Reference scale cap (640x360 thumbnails are always processed at native resolution).")
+        f_adv.addRow("Ref cap:", self.dsp_fine_res)
 
-        self.chk_color_zncc = QCheckBox("Canal adaptativo Y / RGB (óptimo 4:2:0)")
+        self.chk_color_zncc = QCheckBox("Adaptive Y / RGB channel (4:2:0 optimal)")
         self.chk_color_zncc.setChecked(True)
-        self.chk_color_zncc.setToolTip("Usa luminancia pura Y si el match es >=0.990 (sin sesgo 4:2:0 y 3x más rápido), o RGB por canal si hay tintes de luz.")
+        self.chk_color_zncc.setToolTip("Uses pure luminance Y if match >=0.990 (no 4:2:0 bias and 3x faster), or per-channel RGB when lighting tints exist.")
         f_adv.addRow("", self.chk_color_zncc)
 
-        self.chk_clahe = QCheckBox("Compensar sombras duras (CLAHE)")
+        self.chk_clahe = QCheckBox("Compensate harsh shadows (CLAHE)")
         self.chk_clahe.stateChanged.connect(lambda _: self._refresh_preview_current_frame())
         f_adv.addRow("", self.chk_clahe)
 
-        self.chk_gpu = QCheckBox("Acelerar con GPU NVIDIA (CUDA)")
+        self.chk_gpu = QCheckBox("Accelerate with NVIDIA GPU (CUDA)")
         self.chk_gpu.setChecked(self.hw.cuda_available)
         f_adv.addRow("", self.chk_gpu)
 
@@ -500,15 +500,15 @@ class MainWindow(QMainWindow):
         self.spn_fend.setRange(-1, 999999)
         self.spn_fend.setValue(-1)
         self.spn_fend.setMaximumWidth(72)
-        btn_use_sel = QPushButton("Usar [In-Out]")
+        btn_use_sel = QPushButton("Use [In-Out]")
         btn_use_sel.clicked.connect(self._copy_selection_to_range)
         row_rng.addWidget(self.spn_fstart)
-        row_rng.addWidget(QLabel("a"))
+        row_rng.addWidget(QLabel("to"))
         row_rng.addWidget(self.spn_fend)
         row_rng.addWidget(btn_use_sel)
         w_rng = QWidget()
         w_rng.setLayout(row_rng)
-        f_adv.addRow("Tramo (-1=fin):", w_rng)
+        f_adv.addRow("Range (-1=end):", w_rng)
 
         left_layout.addWidget(self.adv_panel)
         left_layout.addStretch(1)
@@ -523,14 +523,14 @@ class MainWindow(QMainWindow):
 
         # Controles de vista previa
         view_bar = QHBoxLayout()
-        view_bar.addWidget(QLabel("Vista:"))
+        view_bar.addWidget(QLabel("View:"))
         self.cmb_view = QComboBox()
         for k, label in VIEW_MODES:
             self.cmb_view.addItem(label, k)
         self.cmb_view.currentIndexChanged.connect(lambda _: self._refresh_preview_current_frame())
         view_bar.addWidget(self.cmb_view)
 
-        view_bar.addWidget(QLabel("Opacidad Ref:"))
+        view_bar.addWidget(QLabel("Ref Opacity:"))
         self.sld_opacity = QSlider(Qt.Horizontal)
         self.sld_opacity.setRange(0, 100)
         self.sld_opacity.setValue(50)
@@ -539,7 +539,7 @@ class MainWindow(QMainWindow):
         view_bar.addWidget(self.sld_opacity)
 
         view_bar.addStretch(1)
-        self.lbl_sel_range = QLabel("Tramo: ninguno  |  Atajos: Espacio, ←/→, I/O")
+        self.lbl_sel_range = QLabel("Range: none  |  Shortcuts: Space, ←/→, I/O")
         self.lbl_sel_range.setStyleSheet("color: #79c0ff; font-size: 11px;")
         view_bar.addWidget(self.lbl_sel_range)
         right_layout.addLayout(view_bar)
@@ -572,9 +572,9 @@ class MainWindow(QMainWindow):
         btn_in.clicked.connect(self._mark_in)
         btn_out = QPushButton("Out ]")
         btn_out.clicked.connect(self._mark_out)
-        btn_clr_sel = QPushButton("Limpiar")
+        btn_clr_sel = QPushButton("Clear")
         btn_clr_sel.clicked.connect(self._clear_selection)
-        btn_next_bad = QPushButton("⚠ Siguiente dudoso")
+        btn_next_bad = QPushButton("⚠ Next low-conf")
         btn_next_bad.clicked.connect(self._jump_next_bad_frame)
 
         trans_bar.addWidget(btn_in)
@@ -595,7 +595,7 @@ class MainWindow(QMainWindow):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         prog_row.addWidget(self.progress_bar, stretch=1)
-        self.lbl_status = QLabel("Listo")
+        self.lbl_status = QLabel("Ready")
         self.lbl_status.setMinimumWidth(280)
         prog_row.addWidget(self.lbl_status)
         right_layout.addLayout(prog_row)
@@ -609,11 +609,11 @@ class MainWindow(QMainWindow):
         tab_exp = QWidget()
         exp_layout = QHBoxLayout(tab_exp)
 
-        g_clean = QGroupBox("Suavizado y Reparación (en vivo, sin reprocesar)")
+        g_clean = QGroupBox("Smoothing & Repair (live, no reprocessing)")
         cl_lay = QVBoxLayout(g_clean)
 
         r_c0 = QHBoxLayout()
-        r_c0.addWidget(QLabel("Perfil:"))
+        r_c0.addWidget(QLabel("Profile:"))
         self.cmb_smooth = QComboBox()
         for k, (lbl, _) in SMOOTH_PRESETS.items():
             self.cmb_smooth.addItem(lbl, k)
@@ -625,24 +625,24 @@ class MainWindow(QMainWindow):
         self.w_custom_smooth = QWidget()
         r_c1 = QHBoxLayout(self.w_custom_smooth)
         r_c1.setContentsMargins(0, 0, 0, 0)
-        r_c1.addWidget(QLabel("Mediana:"))
+        r_c1.addWidget(QLabel("Median:"))
         self.cmb_median = QComboBox()
         for val, txt in [(0, "Off"), (3, "3 frames"), (5, "5 frames"), (7, "7 frames")]:
             self.cmb_median.addItem(txt, val)
         r_c1.addWidget(self.cmb_median)
         r_c1.addWidget(QLabel("Savitzky-Golay:"))
         self.cmb_savgol = QComboBox()
-        for val, txt in [(0, "Off"), (5, "5 (suave)"), (7, "7"), (9, "9 (medio)"), (11, "11"), (15, "15 (fuerte)")]:
+        for val, txt in [(0, "Off"), (5, "5 (soft)"), (7, "7"), (9, "9 (medium)"), (11, "11"), (15, "15 (strong)")]:
             self.cmb_savgol.addItem(txt, val)
         self.cmb_savgol.setCurrentIndex(3)
         r_c1.addWidget(self.cmb_savgol)
         cl_lay.addWidget(self.w_custom_smooth)
 
         r_c2 = QHBoxLayout()
-        r_c2.addWidget(QLabel("Umbral:"))
+        r_c2.addWidget(QLabel("Threshold:"))
         self.chk_auto_conf = QCheckBox("Auto")
         self.chk_auto_conf.setChecked(True)
-        self.chk_auto_conf.setToolTip("Calcula automáticamente el umbral de confianza según la mediana y dispersión ZNCC del mapa.")
+        self.chk_auto_conf.setToolTip("Automatically computes the confidence threshold from the map's median and ZNCC spread.")
         self.chk_auto_conf.toggled.connect(self._on_auto_conf_toggled)
         r_c2.addWidget(self.chk_auto_conf)
         self.dsp_conf = QDoubleSpinBox()
@@ -653,26 +653,26 @@ class MainWindow(QMainWindow):
         self.dsp_conf.valueChanged.connect(lambda v: self.timeline.set_threshold(v))
         r_c2.addWidget(self.dsp_conf)
 
-        self.chk_respect_cuts = QCheckBox("Anti-cortes")
+        self.chk_respect_cuts = QCheckBox("Respect cuts")
         self.chk_respect_cuts.setChecked(True)
-        self.chk_respect_cuts.setToolTip("Detecta cortes de cámara y suaviza cada plano por separado.")
+        self.chk_respect_cuts.setToolTip("Detects camera cuts and smooths each shot separately.")
         r_c2.addWidget(self.chk_respect_cuts)
 
-        self.chk_autorepair = QCheckBox("Auto-reparar")
+        self.chk_autorepair = QCheckBox("Auto-repair")
         self.chk_autorepair.setChecked(True)
-        self.chk_autorepair.setToolTip("Repara frames dudosos o cuando la coach sale de cuadro.")
+        self.chk_autorepair.setToolTip("Repairs low-confidence frames or when the coach leaves the frame.")
         r_c2.addWidget(self.chk_autorepair)
         cl_lay.addLayout(r_c2)
 
         r_c3 = QHBoxLayout()
-        btn_apply_sm = QPushButton("Aplicar suavizado")
-        btn_apply_sm.setToolTip("Recalcula desde los datos crudos (no acumula doble suavizado).")
+        btn_apply_sm = QPushButton("Apply smoothing")
+        btn_apply_sm.setToolTip("Recalculates from raw data (does not accumulate double smoothing).")
         btn_apply_sm.clicked.connect(self._apply_smoothing_live)
-        btn_auto_fix = QPushButton("Solo reparar")
+        btn_auto_fix = QPushButton("Repair only")
         btn_auto_fix.clicked.connect(self._repair_bad_frames_live)
-        btn_interp_sel = QPushButton("Interpolar [In-Out]")
+        btn_interp_sel = QPushButton("Interpolate [In-Out]")
         btn_interp_sel.clicked.connect(self._interpolate_selection_live)
-        btn_reset_kf = QPushButton("Crudo")
+        btn_reset_kf = QPushButton("Raw")
         btn_reset_kf.clicked.connect(self._reset_keyframes_live)
         r_c3.addWidget(btn_apply_sm)
         r_c3.addWidget(btn_auto_fix)
@@ -683,30 +683,30 @@ class MainWindow(QMainWindow):
         exp_layout.addWidget(g_clean, stretch=1)
 
         # Sub-grupo Exportación AE y Video
-        g_out = QGroupBox("Exportar a After Effects / Video")
+        g_out = QGroupBox("Export to After Effects / Video")
         out_lay = QVBoxLayout(g_out)
 
         r_o1 = QHBoxLayout()
-        r_o1.addWidget(QLabel("Formato AE:"))
+        r_o1.addWidget(QLabel("AE Format:"))
         self.cmb_ae_lang = QComboBox()
-        self.cmb_ae_lang.addItem("Español (AE 9.0 — Posicionar bordes)", "es")
-        self.cmb_ae_lang.addItem("Inglés (AE 8.0 — Corner Pin)", "en")
+        self.cmb_ae_lang.addItem("English (AE 8.0 — Corner Pin)", "en")
+        self.cmb_ae_lang.addItem("Spanish (AE 9.0 — Posicionar bordes)", "es")
         r_o1.addWidget(self.cmb_ae_lang, stretch=1)
         self.chk_nvenc = QCheckBox("NVENC")
         self.chk_nvenc.setChecked(self.hw.nvenc_available)
         r_o1.addWidget(self.chk_nvenc)
         out_lay.addLayout(r_o1)
 
-        self.chk_ae_neg_x = QCheckBox("Escala X negativa en AE (si tu RAW en AE está sin voltear)")
-        self.chk_ae_neg_x.setToolTip("Exporta Escala X negativa (-%) para voltear el RAW automáticamente al pegar.")
+        self.chk_ae_neg_x = QCheckBox("Negative X Scale in AE (if your RAW in AE is unflipped)")
+        self.chk_ae_neg_x.setToolTip("Exports negative X Scale (-%) to automatically flip the RAW when pasted.")
         out_lay.addWidget(self.chk_ae_neg_x)
 
-        self.lbl_ae_hint = QLabel("Sin keyframes calculados todavía.")
+        self.lbl_ae_hint = QLabel("No keyframes computed yet.")
         self.lbl_ae_hint.setStyleSheet("color: #f0c674;")
         out_lay.addWidget(self.lbl_ae_hint)
 
         r_o2 = QHBoxLayout()
-        btn_clip = QPushButton("📋 Copiar (AE)")
+        btn_clip = QPushButton("📋 Copy to Clipboard")
         btn_clip.setObjectName("SuccessBtn")
         btn_clip.clicked.connect(self._copy_ae_clipboard)
         btn_txt = QPushButton(".TXT")
@@ -715,9 +715,9 @@ class MainWindow(QMainWindow):
         btn_jsx.clicked.connect(self._export_ae_jsx)
         btn_vid = QPushButton("Video")
         btn_vid.clicked.connect(self._export_video_dialog)
-        btn_all = QPushButton("Guardar todo")
+        btn_all = QPushButton("Save All")
         btn_all.setObjectName("PrimaryBtn")
-        btn_all.setToolTip("Guarda .TXT + .JSX + .MP4 en un solo paso.")
+        btn_all.setToolTip("Saves .TXT + .JSX + .MP4 in a single step.")
         btn_all.clicked.connect(self._export_all_dialog)
         r_o2.addWidget(btn_clip)
         r_o2.addWidget(btn_txt)
@@ -727,13 +727,13 @@ class MainWindow(QMainWindow):
         out_lay.addLayout(r_o2)
 
         exp_layout.addWidget(g_out, stretch=1)
-        tabs.addTab(tab_exp, "Limpieza y Exportación AE")
+        tabs.addTab(tab_exp, "Cleanup & AE Export")
 
         # Tab 2: Cola de Tareas
         tab_q = QWidget()
         q_lay = QVBoxLayout(tab_q)
         self.tbl_queue = QTableWidget(0, 4)
-        self.tbl_queue.setHorizontalHeaderLabels(["Trabajo", "Modo", "Salida automática", "Estado"])
+        self.tbl_queue.setHorizontalHeaderLabels(["Job", "Mode", "Auto Output", "Status"])
         self.tbl_queue.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tbl_queue.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tbl_queue.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
@@ -741,14 +741,14 @@ class MainWindow(QMainWindow):
         q_lay.addWidget(self.tbl_queue)
 
         q_btns = QHBoxLayout()
-        self.btn_run_queue = QPushButton("▶ Ejecutar Cola")
+        self.btn_run_queue = QPushButton("▶ Run Queue")
         self.btn_run_queue.setObjectName("PrimaryBtn")
         self.btn_run_queue.clicked.connect(self._start_queue)
-        btn_rem_q = QPushButton("Quitar")
+        btn_rem_q = QPushButton("Remove")
         btn_rem_q.clicked.connect(self._remove_queue_item)
-        btn_clr_q = QPushButton("Limpiar completados")
+        btn_clr_q = QPushButton("Clear completed")
         btn_clr_q.clicked.connect(self._clear_done_queue)
-        btn_load_q = QPushButton("Cargar al editor")
+        btn_load_q = QPushButton("Load into editor")
         btn_load_q.clicked.connect(self._load_selected_queue_result)
         q_btns.addWidget(self.btn_run_queue)
         q_btns.addWidget(btn_load_q)
@@ -756,7 +756,7 @@ class MainWindow(QMainWindow):
         q_btns.addWidget(btn_clr_q)
         q_btns.addStretch(1)
         q_lay.addLayout(q_btns)
-        tabs.addTab(tab_q, "Cola de Tareas (0)")
+        tabs.addTab(tab_q, "Task Queue (0)")
         self.tabs = tabs
 
         # Tab 3: Registro
@@ -766,7 +766,7 @@ class MainWindow(QMainWindow):
         self.txt_log.setReadOnly(True)
         self.txt_log.setStyleSheet("font-family: Consolas, monospace; font-size: 11px;")
         l_lay.addWidget(self.txt_log)
-        tabs.addTab(tab_log, "Registro (Log)")
+        tabs.addTab(tab_log, "Log")
 
         splitter.addWidget(right_widget)
         splitter.setSizes([455, 965])
@@ -879,7 +879,7 @@ class MainWindow(QMainWindow):
         self._refresh_preview_current_frame()
 
     def _browse_target(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Seleccionar Video Terminado", "", VIDEO_FILTER)
+        p, _ = QFileDialog.getOpenFileName(self, "Select Target Video (HD)", "", VIDEO_FILTER)
         if p:
             self._load_target_path(p)
 
@@ -889,7 +889,7 @@ class MainWindow(QMainWindow):
             self.meta_target = probe_video(p)
             self._reset_sync_for_new_pair()
             self._log(
-                f"Terminado cargado: {os.path.basename(p)} "
+                f"Target loaded: {os.path.basename(p)} "
                 f"({self.meta_target.width}x{self.meta_target.height} @ {self.meta_target.fps:.2f} fps, {self.meta_target.frame_count} frames)"
             )
             self.timeline.set_data(max(1, self.meta_target.frame_count), None, self.dsp_conf.value())
@@ -897,10 +897,10 @@ class MainWindow(QMainWindow):
             self._update_auto_info()
             self._refresh_preview_current_frame()
         except Exception as e:
-            QMessageBox.warning(self, "Error al abrir video", str(e))
+            QMessageBox.warning(self, "Error opening video", str(e))
 
     def _browse_ref(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Seleccionar Thumbnail / Video RAW", "", VIDEO_FILTER)
+        p, _ = QFileDialog.getOpenFileName(self, "Select Reference Video (Thumbnail / RAW)", "", VIDEO_FILTER)
         if p:
             self._load_ref_path(p)
 
@@ -910,7 +910,7 @@ class MainWindow(QMainWindow):
             self.meta_ref = probe_video(p)
             self._reset_sync_for_new_pair()
             self._log(
-                f"Referencia cargada: {os.path.basename(p)} "
+                f"Reference loaded: {os.path.basename(p)} "
                 f"({self.meta_ref.width}x{self.meta_ref.height} @ {self.meta_ref.fps:.2f} fps, {self.meta_ref.frame_count} frames)"
             )
             if is_packed_thumbnail(p, self.meta_ref):
@@ -921,11 +921,11 @@ class MainWindow(QMainWindow):
                     idx_md = self.cmb_mode.findData("stabilize_auto")
                     if idx_md >= 0:
                         self.cmb_mode.setCurrentIndex(idx_md)
-                self._log("Thumbnail empaquetado (2/3 RGB + 1/3 Alfa) detectado automáticamente.")
+                self._log("Packed thumbnail (2/3 RGB + 1/3 Alpha) detected automatically.")
             self._update_auto_info()
             self._refresh_preview_current_frame()
         except Exception as e:
-            QMessageBox.warning(self, "Error al abrir referencia", str(e))
+            QMessageBox.warning(self, "Error opening reference", str(e))
 
     def _reset_sync_for_new_pair(self):
         self._updating_sync_programmatically = True
@@ -949,7 +949,7 @@ class MainWindow(QMainWindow):
             self.lbl_auto_info.setStyleSheet("color: #7ee787; font-size: 11px;")
 
     def _browse_ext_mask(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Seleccionar Video de Máscara", "", VIDEO_FILTER)
+        p, _ = QFileDialog.getOpenFileName(self, "Select Mask Video", "", VIDEO_FILTER)
         if p:
             self.ed_ext_mask.setText(p)
             idx = self.cmb_mask.findData("external_alpha")
@@ -1036,25 +1036,25 @@ class MainWindow(QMainWindow):
         self.chk_flip_v.setChecked(bool(d.get("flip_ref_v", False)))
         if "respect_cuts" in d:
             self.chk_respect_cuts.setChecked(bool(d["respect_cuts"]))
-        self._log(f"Preset aplicado: {name}")
+        self._log(f"Preset applied: {name}")
 
     def _save_current_preset(self):
-        name, ok = QInputDialog.getText(self, "Guardar Preset", "Nombre del preset:")
+        name, ok = QInputDialog.getText(self, "Save Preset", "Preset name:")
         if ok and name.strip():
             self.preset_mgr.save_preset(name.strip(), self._collect_preset_dict())
             self._load_presets_combo()
             idx = self.preset_combo.findText(name.strip())
             if idx >= 0:
                 self.preset_combo.setCurrentIndex(idx)
-            self._log(f"Preset guardado: {name.strip()}")
+            self._log(f"Preset saved: {name.strip()}")
 
     def _delete_selected_preset(self):
         name = self.preset_combo.currentText()
         if self.preset_mgr.delete_preset(name):
             self._load_presets_combo()
-            self._log(f"Preset borrado: {name}")
+            self._log(f"Preset deleted: {name}")
         else:
-            QMessageBox.information(self, "Preset", "Solo se pueden borrar presets guardados por el usuario.")
+            QMessageBox.information(self, "Preset", "Only user-saved presets can be deleted.")
 
     # -------------------- Construcción de JobConfig --------------------
 
@@ -1100,10 +1100,10 @@ class MainWindow(QMainWindow):
 
     def _validate_inputs(self, cfg: JobConfig) -> bool:
         if not cfg.video_target or not os.path.exists(cfg.video_target):
-            QMessageBox.warning(self, "Falta archivo", "Selecciona primero el Video Terminado.")
+            QMessageBox.warning(self, "Missing file", "Please select a Target Video (HD) first.")
             return False
         if cfg.mode != "stabilize_2d_noraw" and (not cfg.video_ref or not os.path.exists(cfg.video_ref)):
-            QMessageBox.warning(self, "Falta archivo", "Este modo requiere un Thumbnail o Video RAW de referencia.")
+            QMessageBox.warning(self, "Missing file", "This mode requires a reference Thumbnail or RAW video.")
             return False
         return True
 
@@ -1124,11 +1124,11 @@ class MainWindow(QMainWindow):
         vt = self.ed_target.text().strip()
         vr = self.ed_ref.text().strip()
         if not vt or not vr or not os.path.exists(vt) or not os.path.exists(vr):
-            QMessageBox.warning(self, "Faltan videos", "Carga primero el video terminado y el de referencia.")
+            QMessageBox.warning(self, "Missing videos", "Please load both the target and reference videos first.")
             return
         self._set_busy(True)
         self.progress_bar.setValue(0)
-        self.lbl_status.setText("Buscando desfase...")
+        self.lbl_status.setText("Detecting offset...")
         w = SyncWorker(
             vt, vr, self.cmb_mask.currentData(),
             self.dsp_sync_anchor.value(), self.dsp_sync_range.value(),
@@ -1153,7 +1153,7 @@ class MainWindow(QMainWindow):
         self.chk_auto_sync.setChecked(False)
         fps = self.meta_target.fps if self.meta_target else 25.0
         f_off = int(round((ini_t - ini_r) * fps))
-        self.lbl_status.setText(f"Desfase listo: {f_off:+d}F ({score} inliers)")
+        self.lbl_status.setText(f"Offset ready: {f_off:+d}F ({score} inliers)")
         idx = self.cmb_view.findData("sync_overlay")
         if idx >= 0:
             self.cmb_view.setCurrentIndex(idx)
@@ -1170,7 +1170,7 @@ class MainWindow(QMainWindow):
 
     def _reprocess_selected_slice(self):
         if self.current_result is None or self._sel_in < 0 or self._sel_out < self._sel_in:
-            QMessageBox.information(self, "Tramo requerido", "Marca primero [In] y [Out] en la línea de tiempo.")
+            QMessageBox.information(self, "Range required", "Mark [In] and [Out] on the timeline first.")
             return
         cfg = self._build_job_config(frame_start=self._sel_in, frame_end=self._sel_out, allow_auto_sync=False)
         if cfg.mode == "stabilize_auto":
@@ -1178,14 +1178,14 @@ class MainWindow(QMainWindow):
         if not self._validate_inputs(cfg):
             return
         self._reprocess_slice = (self._sel_in, self._sel_out)
-        self._log(f"Reprocesando solo tramo [{self._sel_in} .. {self._sel_out}]...")
+        self._log(f"Reprocessing range [{self._sel_in} .. {self._sel_out}] only...")
         self._launch_track_worker(cfg)
 
     def _launch_track_worker(self, cfg: JobConfig):
         self._stop_play()
         self._set_busy(True)
         self.progress_bar.setValue(0)
-        self.lbl_status.setText("Iniciando...")
+        self.lbl_status.setText("Starting...")
         w = TrackWorker(cfg)
         w.progress.connect(self._on_worker_progress)
         w.preview_frame.connect(self._on_live_preview)
@@ -1200,7 +1200,7 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText(msg)
 
     def _on_live_preview(self, img: np.ndarray, idx: int, conf: float):
-        self.preview.show_bgr_frame(img, f"Procesando frame {idx} | ZNCC: {conf:.3f}")
+        self.preview.show_bgr_frame(img, f"Processing frame {idx} | ZNCC: {conf:.3f}")
 
     def _on_track_finished(self, res: TrackResult):
         self._set_busy(False)
@@ -1216,7 +1216,7 @@ class MainWindow(QMainWindow):
                     self.current_result.pivots[s : s + n_copy] = res.pivots[:n_copy]
                 if self.current_result.visibilities is not None and res.visibilities is not None:
                     self.current_result.visibilities[s : s + n_copy] = res.visibilities[:n_copy]
-                self._log(f"Tramo [{s}..{s + n_copy - 1}] fusionado en los keyframes actuales.")
+                self._log(f"Range [{s}..{s + n_copy - 1}] merged into current keyframes.")
             self._reprocess_slice = None
             self._load_result_into_editor(self.current_result)
         else:
@@ -1239,7 +1239,7 @@ class MainWindow(QMainWindow):
     def _stop_active_worker(self):
         if self.active_worker is not None and hasattr(self.active_worker, "request_stop"):
             self.active_worker.request_stop()
-            self.lbl_status.setText("Deteniendo...")
+            self.lbl_status.setText("Stopping...")
 
     def _load_result_into_editor(self, res: TrackResult):
         self.current_result = res
@@ -1264,12 +1264,12 @@ class MainWindow(QMainWindow):
         bad_count = int(np.sum(res.confidences < eff_thr)) if len(res.confidences) else 0
         summary = format_auto_summary(res.auto_info)
         hint = (
-            f"Pegar en AE en frame {res.start_frame_ae} ({tc} @ {res.fps:.2f} fps) | "
-            f"{res.num_frames} frames | {bad_count} dudosos (<{eff_thr:.2f})"
+            f"Paste in AE at frame {res.start_frame_ae} ({tc} @ {res.fps:.2f} fps) | "
+            f"{res.num_frames} frames | {bad_count} low-conf (<{eff_thr:.2f})"
         )
         self.lbl_ae_hint.setText(hint)
-        self.lbl_ae_hint.setToolTip(f"Auto-calibración: {summary}" if summary else "")
-        self.lbl_status.setText(f"Listo: {res.num_frames} frames ({res.mode_name})")
+        self.lbl_ae_hint.setToolTip(f"Auto-calibration: {summary}" if summary else "")
+        self.lbl_status.setText(f"Ready: {res.num_frames} frames ({res.mode_name})")
         self._refresh_preview_current_frame()
 
     def _format_tc(self, frame: int, fps: float) -> str:
@@ -1302,7 +1302,7 @@ class MainWindow(QMainWindow):
         else:
             fps = self.current_result.fps if self.current_result else (self.meta_target.fps if self.meta_target else 25.0)
             self.play_timer.start(max(20, int(1000.0 / min(fps, 30.0))))
-            self.btn_play.setText("⏸ Pausa")
+            self.btn_play.setText("⏸ Pause")
 
     def _stop_play(self):
         self.play_timer.stop()
@@ -1320,19 +1320,19 @@ class MainWindow(QMainWindow):
         if self._sel_out < self._sel_in:
             self._sel_out = self._sel_in
         self.timeline.set_selection(self._sel_in, self._sel_out)
-        self.lbl_sel_range.setText(f"Tramo: [{self._sel_in} .. {self._sel_out}]")
+        self.lbl_sel_range.setText(f"Range: [{self._sel_in} .. {self._sel_out}]")
 
     def _mark_out(self):
         self._sel_out = self.spn_cur_frame.value()
         if self._sel_in < 0 or self._sel_in > self._sel_out:
             self._sel_in = self._sel_out
         self.timeline.set_selection(self._sel_in, self._sel_out)
-        self.lbl_sel_range.setText(f"Tramo: [{self._sel_in} .. {self._sel_out}]")
+        self.lbl_sel_range.setText(f"Range: [{self._sel_in} .. {self._sel_out}]")
 
     def _clear_selection(self):
         self._sel_in, self._sel_out = -1, -1
         self.timeline.set_selection(-1, -1)
-        self.lbl_sel_range.setText("Tramo: ninguno  |  Atajos: Espacio, ←/→, I/O")
+        self.lbl_sel_range.setText("Range: none  |  Shortcuts: Space, ←/→, I/O")
 
     def _copy_selection_to_range(self):
         if self._sel_in >= 0 and self._sel_out >= self._sel_in:
@@ -1346,7 +1346,7 @@ class MainWindow(QMainWindow):
         cur = self.spn_cur_frame.value()
         bad = np.where(self.current_result.confidences < thr)[0]
         if len(bad) == 0:
-            QMessageBox.information(self, "Sin frames dudosos", f"Todos los frames superan el umbral {thr:.2f}.")
+            QMessageBox.information(self, "No low-confidence frames", f"All frames exceed the threshold {thr:.2f}.")
             return
         after = bad[bad > cur]
         target = int(after[0]) if len(after) > 0 else int(bad[0])
@@ -1401,7 +1401,7 @@ class MainWindow(QMainWindow):
             cf = float(res.confidences[idx_rel]) if idx_rel < len(res.confidences) else 1.0
             if res.kind == "transform_2d":
                 px, py, sc = res.data[idx_rel]
-                hud += f" | Pos: ({px:.1f}, {py:.1f}) | Esc: {sc:.1f}% | Conf: {cf:.3f}"
+                hud += f" | Pos: ({px:.1f}, {py:.1f}) | Scale: {sc:.1f}% | Conf: {cf:.3f}"
             else:
                 vis_txt = ""
                 if res.visibilities is not None and idx_rel < len(res.visibilities):
@@ -1487,10 +1487,10 @@ class MainWindow(QMainWindow):
             self.dsp_conf.blockSignals(False)
             self.timeline.set_threshold(eff_thr)
         summary = format_auto_summary(self.current_result.auto_info)
-        cut_txt = f" | {len(cuts)} cortes preservados" if (self.chk_respect_cuts.isChecked() and cuts) else ""
-        fix_txt = f" | {fixed} reparados" if fixed > 0 else ""
+        cut_txt = f" | {len(cuts)} cuts preserved" if (self.chk_respect_cuts.isChecked() and cuts) else ""
+        fix_txt = f" | {fixed} repaired" if fixed > 0 else ""
         sum_txt = f" — {summary}" if summary else ""
-        self._log(f"Suavizado '{preset_key}' recalculado desde crudo{fix_txt}{cut_txt}{sum_txt}.")
+        self._log(f"Smoothing '{preset_key}' recalculated from raw{fix_txt}{cut_txt}{sum_txt}.")
         self._load_result_into_editor(self.current_result)
 
     def _repair_bad_frames_live(self):
@@ -1499,22 +1499,22 @@ class MainWindow(QMainWindow):
         thr = self.dsp_conf.value()
         repaired, cnt = interpolate_low_confidence(self.current_result.data, self.current_result.confidences, thr)
         self.current_result.data = repaired
-        self._log(f"Reparación: {cnt} frames debajo de {thr:.2f} interpolados.")
+        self._log(f"Repair: {cnt} frames below {thr:.2f} interpolated.")
         self._refresh_preview_current_frame()
 
     def _interpolate_selection_live(self):
         if self.current_result is None or self._sel_in < 0 or self._sel_out < self._sel_in:
-            QMessageBox.information(self, "Tramo", "Marca primero [In] y [Out] en la línea de tiempo.")
+            QMessageBox.information(self, "Range", "Mark [In] and [Out] on the timeline first.")
             return
         self.current_result.data = interpolate_range(self.current_result.data, self._sel_in, self._sel_out)
-        self._log(f"Tramo [{self._sel_in} .. {self._sel_out}] interpolado.")
+        self._log(f"Range [{self._sel_in} .. {self._sel_out}] interpolated.")
         self._refresh_preview_current_frame()
 
     def _reset_keyframes_live(self):
         if self.current_result is None:
             return
         self.current_result.reset_edits()
-        self._log("Keyframes restaurados a los valores crudos sin suavizar.")
+        self._log("Keyframes restored to raw unsmoothed values.")
         self._refresh_preview_current_frame()
 
     # -------------------- Importación y Exportación --------------------
@@ -1523,7 +1523,7 @@ class MainWindow(QMainWindow):
         vt = self.current_result.video_target_path if self.current_result else self.ed_target.text().strip()
         if vt:
             stem = os.path.splitext(os.path.basename(vt))[0]
-            return f"{stem}_estabilizado"
+            return f"{stem}_stabilized"
         return "keyframes_ae"
 
     def _default_out_dir(self) -> str:
@@ -1532,7 +1532,7 @@ class MainWindow(QMainWindow):
         return out_dir
 
     def _import_ae_txt(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Importar Keyframes de After Effects", "", "Texto (*.txt);;Todos (*.*)")
+        p, _ = QFileDialog.getOpenFileName(self, "Import After Effects Keyframes", "", "Text (*.txt);;All Files (*.*)")
         if not p:
             return
         try:
@@ -1540,13 +1540,13 @@ class MainWindow(QMainWindow):
             res.video_target_path = self.ed_target.text().strip()
             res.video_ref_path = self.ed_ref.text().strip()
             self._load_result_into_editor(res)
-            self._log(f"Archivo .txt importado: {os.path.basename(p)} ({res.num_frames} frames).")
+            self._log(f"Imported .txt file: {os.path.basename(p)} ({res.num_frames} frames).")
         except Exception as e:
-            QMessageBox.warning(self, "Error al importar .txt", str(e))
+            QMessageBox.warning(self, "Error importing .txt", str(e))
 
     def _copy_ae_clipboard(self):
         if self.current_result is None or self.current_result.num_frames == 0:
-            QMessageBox.information(self, "Sin datos", "Procesa un video o importa un .txt primero.")
+            QMessageBox.information(self, "No data", "Process a video or import a .txt file first.")
             return
         lang = self.cmb_ae_lang.currentData()
         txt = format_ae_keyframes(
@@ -1558,21 +1558,21 @@ class MainWindow(QMainWindow):
         )
         QApplication.clipboard().setText(txt)
         tc = self._format_tc(self.current_result.start_frame_ae, self.current_result.fps)
-        self._log(f"Copiado al portapapeles (AE {'Español 9.0' if lang == 'es' else 'Inglés 8.0'}).")
+        self._log(f"Copied to clipboard (AE {'Spanish 9.0' if lang == 'es' else 'English 8.0'}).")
         QMessageBox.information(
             self,
-            "Copiado al portapapeles",
-            f"Listo para pegar en After Effects.\n\n"
-            f"1. Coloca el cabezal en el frame {self.current_result.start_frame_ae} ({tc}).\n"
-            f"2. Haz clic sobre el NOMBRE de tu capa (no sobre una propiedad suelta).\n"
-            f"3. Pulsa Ctrl+V.",
+            "Copied to clipboard",
+            f"Ready to paste in After Effects.\n\n"
+            f"1. Move the playhead to frame {self.current_result.start_frame_ae} ({tc}).\n"
+            f"2. Click on your layer's NAME (not an individual property).\n"
+            f"3. Press Ctrl+V.",
         )
 
     def _export_ae_txt(self):
         if self.current_result is None:
             return
         init_p = os.path.join(self._default_out_dir(), f"{self._default_base_name()}.txt")
-        p, _ = QFileDialog.getSaveFileName(self, "Guardar Keyframes .TXT", init_p, "Texto (*.txt)")
+        p, _ = QFileDialog.getSaveFileName(self, "Save Keyframes .TXT", init_p, "Text (*.txt)")
         if not p:
             return
         save_ae_txt(
@@ -1582,13 +1582,13 @@ class MainWindow(QMainWindow):
             flip_x_scale=self.chk_ae_neg_x.isChecked(),
             flip_y_scale=self.chk_flip_v.isChecked() if self.cmb_mode.currentData() == "copy_2d" else False,
         )
-        self._log(f"Keyframes guardados en: {p}")
+        self._log(f"Keyframes saved to: {p}")
 
     def _export_ae_jsx(self):
         if self.current_result is None:
             return
         init_p = os.path.join(self._default_out_dir(), f"{self._default_base_name()}.jsx")
-        p, _ = QFileDialog.getSaveFileName(self, "Guardar Script .JSX para After Effects", init_p, "ExtendScript (*.jsx)")
+        p, _ = QFileDialog.getSaveFileName(self, "Save After Effects .JSX Script", init_p, "ExtendScript (*.jsx)")
         if not p:
             return
         save_ae_jsx(
@@ -1597,16 +1597,16 @@ class MainWindow(QMainWindow):
             flip_x_scale=self.chk_ae_neg_x.isChecked(),
             flip_y_scale=self.chk_flip_v.isChecked() if self.cmb_mode.currentData() == "copy_2d" else False,
         )
-        self._log(f"Script .JSX guardado en: {p}")
+        self._log(f".JSX script saved to: {p}")
 
     def _export_video_dialog(self):
         if self.current_result is None or not self.current_result.video_target_path:
-            QMessageBox.information(self, "Sin video", "Procesa un video primero para poder renderizar.")
+            QMessageBox.information(self, "No video", "Process a video first before rendering.")
             return
         init_p = os.path.join(self._default_out_dir(), f"{self._default_base_name()}.mp4")
         p, _ = QFileDialog.getSaveFileName(
             self,
-            "Renderizar Video",
+            "Render Video",
             init_p,
             "MP4 H.264/NVENC (*.mp4);;WebM VP9 (*.webm);;MOV ProRes (*.mov)",
         )
@@ -1616,12 +1616,12 @@ class MainWindow(QMainWindow):
 
     def _export_all_dialog(self):
         if self.current_result is None or not self.current_result.video_target_path:
-            QMessageBox.information(self, "Sin datos", "Procesa un video primero para exportar.")
+            QMessageBox.information(self, "No data", "Process a video first before exporting.")
             return
         init_p = os.path.join(self._default_out_dir(), f"{self._default_base_name()}.mp4")
         p, _ = QFileDialog.getSaveFileName(
             self,
-            "Guardar todo (.TXT + .JSX + Video)",
+            "Save All (.TXT + .JSX + Video)",
             init_p,
             "MP4 H.264/NVENC (*.mp4);;WebM VP9 (*.webm);;MOV ProRes (*.mov)",
         )
@@ -1632,7 +1632,7 @@ class MainWindow(QMainWindow):
         flip_y = self.chk_flip_v.isChecked() if self.cmb_mode.currentData() == "copy_2d" else False
         save_ae_txt(f"{stem}.txt", self.current_result, language=self.cmb_ae_lang.currentData(), flip_x_scale=flip_x, flip_y_scale=flip_y)
         save_ae_jsx(f"{stem}.jsx", self.current_result, flip_x_scale=flip_x, flip_y_scale=flip_y)
-        self._log(f"Guardados: {stem}.txt y {stem}.jsx. Iniciando render...")
+        self._log(f"Saved: {stem}.txt and {stem}.jsx. Starting render...")
         self._launch_render(p)
 
     def _launch_render(self, out_path: str):
@@ -1655,9 +1655,9 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         self.active_worker = None
         self.progress_bar.setValue(100)
-        self.lbl_status.setText("Render completado")
-        self._log(f"Video exportado correctamente: {path}")
-        QMessageBox.information(self, "Render listo", f"Video guardado en:\n{path}")
+        self.lbl_status.setText("Render complete")
+        self._log(f"Video exported successfully: {path}")
+        QMessageBox.information(self, "Render complete", f"Video saved to:\n{path}")
 
     # -------------------- Cola de Tareas --------------------
 
@@ -1672,19 +1672,19 @@ class MainWindow(QMainWindow):
 
         ans = QMessageBox.question(
             self,
-            "Cola de tareas",
-            f"Se guardarán automáticamente .txt y .jsx en:\n{out_dir}\n\n¿También quieres renderizar el video .mp4 al terminar esta tarea?",
+            "Task Queue",
+            f".txt and .jsx files will be saved automatically to:\n{out_dir}\n\nDo you also want to render the .mp4 video when this job finishes?",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
         if ans == QMessageBox.Yes:
             cfg.out_video_path = os.path.join(out_dir, f"{base_name}_{cfg.mode}.mp4")
 
-        title = f"{base_name} [{cfg.frame_start}..{'fin' if cfg.frame_end < 0 else cfg.frame_end}]"
+        title = f"{base_name} [{cfg.frame_start}..{'end' if cfg.frame_end < 0 else cfg.frame_end}]"
         item = QueueItem(title=title, cfg=cfg)
         self.queue_items.append(item)
         self._refresh_queue_table()
-        self._log(f"Añadido a la cola: {title}")
+        self._log(f"Added to queue: {title}")
 
     def _refresh_queue_table(self):
         self.tbl_queue.setRowCount(len(self.queue_items))
@@ -1697,11 +1697,11 @@ class MainWindow(QMainWindow):
             self.tbl_queue.setItem(i, 1, QTableWidgetItem(mode_map.get(it.cfg.mode, it.cfg.mode)))
             self.tbl_queue.setItem(i, 2, QTableWidgetItem(out_desc))
             self.tbl_queue.setItem(i, 3, QTableWidgetItem(it.status))
-        self.tabs.setTabText(1, f"Cola de Tareas ({len(self.queue_items)})")
+        self.tabs.setTabText(1, f"Task Queue ({len(self.queue_items)})")
 
     def _start_queue(self):
         if not self.queue_items:
-            QMessageBox.information(self, "Cola vacía", "Añade al menos un trabajo con '+ A la Cola'.")
+            QMessageBox.information(self, "Empty queue", "Add at least one job using '+ Add to Queue'.")
             return
         self._stop_play()
         self._set_busy(True)
@@ -1723,8 +1723,8 @@ class MainWindow(QMainWindow):
     def _on_queue_all_finished(self):
         self._set_busy(False)
         self.active_worker = None
-        self.lbl_status.setText("Cola finalizada")
-        self._log("=== Cola de tareas finalizada ===")
+        self.lbl_status.setText("Queue finished")
+        self._log("=== Task queue finished ===")
 
     def _remove_queue_item(self):
         row = self.tbl_queue.currentRow()
@@ -1733,7 +1733,7 @@ class MainWindow(QMainWindow):
             self._refresh_queue_table()
 
     def _clear_done_queue(self):
-        self.queue_items = [it for it in self.queue_items if it.status != "Completado"]
+        self.queue_items = [it for it in self.queue_items if it.status != "Completed"]
         self._refresh_queue_table()
 
     def _load_selected_queue_result(self):

@@ -2623,7 +2623,7 @@ def refine_sequence_with_motion(
 
             if progress_cb and ((i + 1) % 300 == 0 or i == n - 1):
                 dt = max(time.perf_counter() - t0, 1e-6)
-                progress_cb(i + 1, n, f"Refinando {motion} [{i + 1}/{n}] {(i + 1) / dt:.1f} fps...")
+                progress_cb(i + 1, n, f"Refining {motion} [{i + 1}/{n}] {(i + 1) / dt:.1f} fps...")
     finally:
         reader_stop.set()
         while not frame_q.empty():
@@ -2637,7 +2637,7 @@ def refine_sequence_with_motion(
         raise reader_err[0]
     if log_cb and updated > 0:
         dt_r = max(time.perf_counter() - t0, 1e-6)
-        log_cb(f"Re-refinamiento nativo ({motion}): {updated}/{n} frames ajustados en {dt_r:.1f}s ({n / dt_r:.1f} fps).")
+        log_cb(f"Native re-refinement ({motion}): {updated}/{n} frames adjusted in {dt_r:.1f}s ({n / dt_r:.1f} fps).")
     return updated
 
 
@@ -2691,16 +2691,16 @@ def run_gn_homography(
     matcher = cv2.BFMatcher(cv2.NORM_L2)
 
     lbl_map = {
-        "homography": "Estabilizar 3D (GN-IC)",
-        "affine": "Estabilizar Afín (GN-IC)",
-        "similarity": "Estabilizar Similitud (GN-IC)",
-        "pos_scale": "Estabilizar 2D (GN-IC Pos+Esc)",
+        "homography": "Stabilize 3D (GN-IC)",
+        "affine": "Stabilize Affine (GN-IC)",
+        "similarity": "Stabilize Similarity (GN-IC)",
+        "pos_scale": "Stabilize 2D (GN-IC Pos+Scale)",
     }
-    mode_lbl = lbl_map.get(motion, "Estabilizar 3D")
-    ch_lbl = "Auto Y/RGB (4:2:0)" if allow_color else "Luminancia Y"
+    mode_lbl = lbl_map.get(motion, "Stabilize 3D")
+    ch_lbl = "Auto Y/RGB (4:2:0)" if allow_color else "Luminance Y"
     log(
-        f"Modo {mode_lbl} | {total} frames ({W}x{Hh} @ {fps_fin:.2f} fps) | "
-        f"Ref nativa {work_rw}x{work_rh} -> HD {W}x{Hh} | {ch_lbl} | σ={blur_sigma:.2f}"
+        f"Mode {mode_lbl} | {total} frames ({W}x{Hh} @ {fps_fin:.2f} fps) | "
+        f"Native ref {work_rw}x{work_rh} -> HD {W}x{Hh} | {ch_lbl} | σ={blur_sigma:.2f}"
     )
 
     # Hilo lector en paralelo para solapar decodificación VP8/H.264 con cálculo GN-IC
@@ -2718,7 +2718,7 @@ def run_gn_homography(
                 try:
                     alpha_rd = FFmpegAlphaReader(cfg.video_ref, meta_ref.width, meta_ref.height, start_sec=base_ref / fps_ref)
                 except Exception as e:
-                    log(f"Aviso FFmpeg alfa: {e}.")
+                    log(f"FFmpeg alpha warning: {e}.")
 
             exact_seek_capture(cap_f, base_fin)
             if alpha_rd is None:
@@ -3038,7 +3038,7 @@ def run_gn_homography(
         while True:
             if stop_check and stop_check():
                 reader_stop.set()
-                log("Proceso detenido por el usuario. Conservando fotogramas calculados.")
+                log("Process stopped by user. Keeping computed frames.")
                 break
             item = frame_q.get()
             if item is None:
@@ -3679,23 +3679,23 @@ def run_gn_homography(
         )
         bad_c = int(np.sum(np.asarray(conf_list) < show_thr))
         ch_stat = f"Y:{y_frames} / RGB:{rgb_frames}" if allow_color else f"Y:{y_frames}"
-        recol_tag = " [ref recolorizada→Y]" if (allow_color and med_c < 0.95 and med_y_margin >= 0.08 and y_ratio >= 0.7) else ""
-        spot_tag = f" | Reflector por-coach: {spotlight_frames}" if spotlight_frames > 0 else ""
-        rob_tag = f" | IRLS robusto: {robust_frames}" if robust_frames > 0 else ""
-        dh_tag = f" | Oscuro/halo: {dark_halo_frames}" if dark_halo_frames > 0 else ""
-        lv_tag = f" | Borde ultra-bajo: {low_vis_frames}" if low_vis_frames > 0 else ""
-        po_tag = f" | Oclusión parcial: {partial_occ_frames}" if partial_occ_frames > 0 else ""
-        ag_tag = f" | Alfa flash omitida: {alpha_glitches}" if alpha_glitches > 0 else ""
+        recol_tag = " [recolored ref→Y]" if (allow_color and med_c < 0.95 and med_y_margin >= 0.08 and y_ratio >= 0.7) else ""
+        spot_tag = f" | Per-coach spotlight: {spotlight_frames}" if spotlight_frames > 0 else ""
+        rob_tag = f" | Robust IRLS: {robust_frames}" if robust_frames > 0 else ""
+        dh_tag = f" | Dark/halo: {dark_halo_frames}" if dark_halo_frames > 0 else ""
+        lv_tag = f" | Ultra-low edge: {low_vis_frames}" if low_vis_frames > 0 else ""
+        po_tag = f" | Partial occlusion: {partial_occ_frames}" if partial_occ_frames > 0 else ""
+        ag_tag = f" | Flash alpha skipped: {alpha_glitches}" if alpha_glitches > 0 else ""
         sift_extra = []
         if sift_edge_hits > 0:
             sift_extra.append(f"{sift_edge_hits} Edge")
         if sift_skipped > 0:
-            sift_extra.append(f"{sift_skipped} omitidos")
+            sift_extra.append(f"{sift_skipped} skipped")
         skip_txt = f" ({', '.join(sift_extra)})" if sift_extra else ""
         log(
-            f"Rastreo completado en {dt_tot:.1f}s ({n_done / dt_tot:.1f} fps) | "
-            f"ZNCC mediana {med_c:.4f} | Canales {ch_stat}{recol_tag}{spot_tag}{rob_tag}{dh_tag}{lv_tag}{po_tag}{ag_tag} | SIFT global: {sift_calls}{skip_txt} | "
-            f"Recuperados atrás: {fixed_back} | Dudosos (<{show_thr:.2f}): {bad_c}"
+            f"Tracking completed in {dt_tot:.1f}s ({n_done / dt_tot:.1f} fps) | "
+            f"Median ZNCC {med_c:.4f} | Channels {ch_stat}{recol_tag}{spot_tag}{rob_tag}{dh_tag}{lv_tag}{po_tag}{ag_tag} | Global SIFT: {sift_calls}{skip_txt} | "
+            f"Backward recovered: {fixed_back} | Low-conf (<{show_thr:.2f}): {bad_c}"
         )
 
     confs = np.array(conf_list, dtype=np.float64) if conf_list else np.zeros((0,), dtype=np.float64)

@@ -9,7 +9,7 @@ __pycache__/
 venv/
 env/
 
-# Salidas generadas (videos y keyframes exportados)
+# Generated outputs (rendered videos and exported keyframes)
 output/
 *.mp4
 *.webm
@@ -18,11 +18,11 @@ output/
 *.avi
 *.npz
 
-# Modelos IA (ultralytics descarga yolov8n-pose.pt automáticamente al usarse)
+# AI model weights (ultralytics downloads yolov8n-pose.pt automatically on first use)
 *.pt
 *.onnx
 
-# Editor / Sistema operativo
+# Editor / OS
 .vscode/
 .idea/
 .DS_Store

@@ -1,24 +1,24 @@
-# Documentación de Contexto — Coach Stabilizer Suite (v1.2)
+# Context Documentation — Coach Stabilizer Suite (v1.2)
 
-Esta carpeta contiene todo el contexto técnico, historial de desarrollo, especificaciones de After Effects, formatos de video y hallazgos reales obtenidos durante la creación de **Coach Stabilizer Suite**. Está organizada para que cualquier desarrollador o agente en **Antigravity** pueda continuar el proyecto sin perder contexto.
+This folder contains the full technical context, development history, After Effects specifications, video formats, and real-world findings gathered while building **Coach Stabilizer Suite**. It is organized so that any developer or agent in **Antigravity** can pick up the project without losing context.
 
-## Índice de documentos
+## Document Index
 
 1. **[PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)**
-   Objetivo del proyecto, flujo de trabajo real del usuario (Just Dance / JD Next), entorno de hardware/software y cronología completa de cambios (v1.0 → v1.1 → v1.2).
+   Project goals, real-world user workflow (Just Dance / JD Next), hardware/software environment, and full change timeline (v1.0 → v1.1 → v1.2).
 2. **[ARCHITECTURE.md](ARCHITECTURE.md)**
-   Mapa de archivos, responsabilidades de cada módulo (`core/` y `ui/`), estructuras de datos (`JobConfig`, `TrackResult`) y detalle de los 5 motores de análisis.
+   File map, module responsibilities (`core/` and `ui/`), data structures (`JobConfig`, `TrackResult`), and details of the 5 analysis engines.
 3. **[AFTER_EFFECTS_SPEC.md](AFTER_EFFECTS_SPEC.md)**
-   Especificación exacta del formato de portapapeles de After Effects en **Español (versión 9.0)** vs **Inglés (versión 8.0)**, por qué fallaba el pegado inicial, cómo funciona `Escala X negativa`, y generación de `.jsx` independiente del idioma.
+   Exact After Effects clipboard format specification for **Spanish (version 9.0)** vs **English (version 8.0)**, why initial pasting failed, how negative X scale works, and language-independent `.jsx` script generation.
 4. **[VIDEO_FORMATS_AND_MASKS.md](VIDEO_FORMATS_AND_MASKS.md)**
-   Detalles sobre archivos `.mp4`, `.mov`, `.webm`, el formato empaquetado de Just Dance (`640x540` 2/3 RGB cian + 1/3 Alfa), RAWs grabados en espejo, consideraciones con Topaz Video y posicionamiento exacto en VP8/VP9.
+   Details on `.mp4`, `.mov`, and `.webm` files, the packed Just Dance format (`640x540` 2/3 cyan RGB + 1/3 Alpha), horizontally mirrored RAW recordings, Topaz Video considerations, and frame-exact seeking in VP8/VP9.
 5. **[KNOWN_ISSUES_AND_ROADMAP.md](KNOWN_ISSUES_AND_ROADMAP.md)**
-   Problemas detectados en pruebas reales (resultado *shaky*, respiración de perspectiva 3D, cortes/flashes), soluciones ya aplicadas y hoja de ruta recomendada para futuras versiones (especialmente calibración de **JD Next Glow**).
+   Issues identified in real-world testing (*shaky* output, 3D perspective breathing, cuts/flashes), fixes already applied, and a recommended roadmap for future versions (especially **JD Next Glow** calibration).
 
-## Lectura rápida para agentes (Antigravity)
+## Quick Read for Agents (Antigravity)
 
-- **Punto de entrada:** `main.py` → `ui/main_window.py` (`MainWindow`).
-- **Idioma principal de la UI y del After Effects del usuario:** Español (`Adobe After Effects 9.0 Keyframe Data`, efecto `Posicionar bordes`).
-- **Dependencias base:** `PySide6`, `opencv-python`, `numpy`, `scipy`.
-- **Dependencias opcionales (NVIDIA):** `torch` + `torchvision` (CUDA) para aceleración 2D/IA, `ultralytics` (`yolov8n-pose.pt`) para estabilización sin RAW, y `ffmpeg` en el PATH para NVENC (`h264_nvenc`), VP9, ProRes y canal alfa nativo de `.mov`.
-- **Ejecución:** `py main.py`
+- **Entry point:** `main.py` → `ui/main_window.py` (`MainWindow`).
+- **Default UI & After Effects export language:** English (`language="en"`, `Adobe After Effects 8.0 Keyframe Data`, `Corner Pin` effect). Spanish (`language="es"`, `Adobe After Effects 9.0 Keyframe Data`, `Posicionar bordes` effect) is fully supported via the GUI dropdown or `--lang es` (historically the language of the original user's AE installation).
+- **Core dependencies:** `PySide6`, `opencv-python`, `numpy`, `scipy`.
+- **Optional dependencies (NVIDIA):** `torch` + `torchvision` (CUDA) for 2D/AI acceleration, `ultralytics` (`yolov8n-pose.pt`) for RAW-less stabilization, and `ffmpeg` in `PATH` for NVENC (`h264_nvenc`), VP9, ProRes, and native `.mov` alpha channels.
+- **Run command:** `py main.py`

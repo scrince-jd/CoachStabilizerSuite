@@ -1,12 +1,14 @@
-# Especificación de Integración con After Effects
+# After Effects Integration Specification
 
-Este documento recoge los detalles exactos verificados con la instalación en **español** de Adobe After Effects del usuario (AE 2027 / Keyframe Data 9.0).
+The suite defaults to the **English** After Effects 8.0 clipboard format (`language="en"`, using `Corner Pin #1` / `Upper Left #2`), while **Spanish** After Effects 9.0 (`language="es"`) is fully supported via the GUI dropdown or `--lang es`.
 
-## 1. Formato de portapapeles en Español (AE 9.0) — Corner Pin (`Posicionar bordes`)
+This document captures the exact clipboard protocol details verified against the original user's **Spanish** Adobe After Effects installation (AE 2027 / Keyframe Data 9.0), alongside the English 8.0 equivalents and language-independent `.jsx` export.
 
-Durante las pruebas reales, pegar el formato estándar en inglés (`Adobe After Effects 8.0 Keyframe Data` + `Corner Pin #1` + `Upper Left #2`) **era ignorado silenciosamente** por After Effects en español.
+## 1. Spanish Clipboard Format (AE 9.0) — Corner Pin (`Posicionar bordes`)
 
-El formato exacto que After Effects en español acepta al pegar sobre el **nombre de la capa** es:
+During real-world testing, pasting the standard English format (`Adobe After Effects 8.0 Keyframe Data` + `Corner Pin #1` + `Upper Left #2`) **was silently ignored** by Spanish After Effects.
+
+The exact format accepted by Spanish After Effects when pasted directly onto the **layer name** is:
 
 ```text
 Adobe After Effects 9.0 Keyframe Data
@@ -41,40 +43,40 @@ Effects	Posicionar bordes #1	Borde inferior derecho #5
 End of Keyframe Data
 ```
 
-### Detalles críticos del formato
-- **Saltos de línea:** CRLF (`\r\n`) y tabuladores reales (`\t`) entre columnas.
-- **Etiqueta `Layer`:** Debe aparecer justo antes del primer bloque `Effects\tPosicionar bordes #1` en AE 9.0 en español.
-- **Nombre real del efecto en menú de AE en español:** `Efecto > Distorsionar > Posicionar bordes` (no "Posición de esquina").
-- **Orden de esquinas:**
-  1. `Borde superior izquierdo #2` (`Upper Left #2`) → índice `0` (`[0, 0]`)
-  2. `Borde superior derecho #3` (`Upper Right #3`) → índice `1` (`[W, 0]`)
-  3. `Borde inferior izquierdo #4` (`Lower Left #4`) → índice `2` (`[0, H]`)
-  4. `Borde inferior derecho #5` (`Lower Right #5`) → índice `3` (`[W, H]`)
+### Critical Format Details
+- **Line endings:** CRLF (`\r\n`) and real tab characters (`\t`) between columns.
+- **`Layer` tag:** Must appear immediately before the first `Effects\tPosicionar bordes #1` block in Spanish AE 9.0.
+- **Exact effect menu path in Spanish AE:** `Efecto > Distorsionar > Posicionar bordes` (not `"Posición de esquina"`). In English AE (`language="en"`, version `8.0`), it maps to `Effect > Distort > Corner Pin` (`Corner Pin #1`).
+- **Corner order:**
+  1. `Borde superior izquierdo #2` (`Upper Left #2`) → index `0` (`[0, 0]`)
+  2. `Borde superior derecho #3` (`Upper Right #3`) → index `1` (`[W, 0]`)
+  3. `Borde inferior izquierdo #4` (`Lower Left #4`) → index `2` (`[0, H]`)
+  4. `Borde inferior derecho #5` (`Lower Right #5`) → index `3` (`[W, H]`)
 
 ---
 
-## 2. Formato Transform 2D (Posición y Escala) y Escala X Negativa
+## 2. Transform 2D Format (Position & Scale) and Negative X Scale
 
-Para los modos `copy_2d`, `stabilize_2d_ref` y `stabilize_2d_noraw`, se exportan `Transform\tScale` y `Transform\tPosition`:
-- Los fotogramas se generan relativos a `0` (`use_relative_frames=True`) para que el usuario solo tenga que colocar el cabezal de tiempo en el frame inicial indicado por la app (ej. frame `86` / `0:00:03:11` a `25 fps`) y pulsar `Ctrl+V` sobre el nombre de la capa.
-- **RAW en espejo horizontal (`Escala X negativa en AE`):**
-  - Cuando el video RAW está invertido horizontalmente y se procesó con `flip_ref_h=True`, al exportar con `flip_x_scale=True` el archivo escribe **`-sc`** en `X percent` y **`+sc`** en `Y percent` (ej. `-92.000\t92.000\t100`).
-  - Así el usuario pega directamente sobre su capa RAW original en AE sin tener que precomponer ni añadir un efecto de espejo adicional.
-  - Si el usuario ya había volteado el RAW dentro de AE, simplemente desmarca la casilla `Escala X negativa en AE`.
-
----
-
-## 3. Exportación `.jsx` (ExtendScript independiente del idioma)
-
-Como alternativa a prueba de idioma y de problemas de portapapeles, `core/ae_export.py` (`generate_ae_jsx`) genera un script `.jsx` ejecutable desde `Archivo > Secuencias de comandos > Ejecutar archivo de secuencia de comandos...`.
-
-Usa **MatchNames internos de After Effects** (no dependen del idioma):
-- Transformaciones 2D: `ADBE Transform Group` → `ADBE Anchor Point`, `ADBE Scale`, `ADBE Position`.
-- Corner Pin 3D / Afín: `ADBE Effect Parade` → `ADBE Corner Pin` → `ADBE Corner Pin-0001` (UL), `0002` (UR), `0003` (LL), `0004` (LR).
-- Aplica todos los valores de golpe con `setValuesAtTimes(times, values)` partiendo de `comp.time` (posición actual del cabezal) dentro de un único `app.beginUndoGroup(...)`.
+For `copy_2d`, `stabilize_2d_ref`, and `stabilize_2d_noraw` modes, `Transform\tScale` and `Transform\tPosition` are exported:
+- Keyframe indices are generated relative to `0` (`use_relative_frames=True`) so the user only needs to position the playhead at the start frame shown by the app (e.g., frame `86` / `0:00:03:11` at `25 fps`) and press `Ctrl+V` on the layer name.
+- **Horizontally mirrored RAW (`Negative X scale in AE`):**
+  - When the RAW video is horizontally flipped and processed with `flip_ref_h=True`, exporting with `flip_x_scale=True` writes **`-sc`** in `X percent` and **`+sc`** in `Y percent` (e.g., `-92.000\t92.000\t100`).
+  - This allows pasting directly onto the original unflipped RAW layer in AE without precomposing or adding an extra mirror effect.
+  - If the user already flipped the RAW layer inside AE, they can simply uncheck `Negative X scale in AE`.
 
 ---
 
-## 4. Importador de `.txt` (`parse_ae_txt`)
+## 3. `.jsx` Export (Language-Independent ExtendScript)
 
-La app puede reabrir cualquier `.txt` previamente exportado (8.0 o 9.0, español o inglés, 2D o Corner Pin), detectar automáticamente si trae escala negativa, estimar una curva heurística de confianza por saltos bruscos y permitir suavizar/interpolar/re-exportar sin volver a analizar el video.
+As a language-proof alternative free of clipboard quirks, `core/ae_export.py` (`generate_ae_jsx`) generates a `.jsx` script runnable from `File > Scripts > Run Script File...` (`Archivo > Secuencias de comandos > Ejecutar archivo de secuencia de comandos...` in Spanish AE).
+
+It uses **internal After Effects MatchNames** (independent of the UI language):
+- 2D Transforms: `ADBE Transform Group` → `ADBE Anchor Point`, `ADBE Scale`, `ADBE Position`.
+- 3D / Affine Corner Pin: `ADBE Effect Parade` → `ADBE Corner Pin` → `ADBE Corner Pin-0001` (UL), `0002` (UR), `0003` (LL), `0004` (LR).
+- Applies all values at once via `setValuesAtTimes(times, values)` starting from `comp.time` (current playhead position) inside a single `app.beginUndoGroup(...)`.
+
+---
+
+## 4. `.txt` Importer (`parse_ae_txt`)
+
+The app can reopen any previously exported `.txt` file (8.0 or 9.0, English or Spanish, 2D or Corner Pin), automatically detect negative scale, estimate a heuristic confidence curve from abrupt jumps, and allow smoothing, interpolating, and re-exporting without re-analyzing the video.

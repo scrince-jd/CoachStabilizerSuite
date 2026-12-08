@@ -41,7 +41,7 @@ class TrackResult:
 
 def format_ae_keyframes(
     result: TrackResult,
-    language: str = "es",
+    language: str = "en",
     use_relative_frames: bool = True,
     flip_x_scale: bool = None,
     flip_y_scale: bool = None,
@@ -121,7 +121,7 @@ def format_ae_keyframes(
 def save_ae_txt(
     path: str,
     result: TrackResult,
-    language: str = "es",
+    language: str = "en",
     use_relative_frames: bool = True,
     flip_x_scale: bool = None,
     flip_y_scale: bool = None,
@@ -159,11 +159,11 @@ def generate_ae_jsx(result: TrackResult, flip_x_scale: bool = None, flip_y_scale
         return f"""(function () {{
     var comp = app.project.activeItem;
     if (!comp || !(comp instanceof CompItem)) {{
-        alert("Abre primero tu composicion en After Effects.");
+        alert("Please open your composition in After Effects first.");
         return;
     }}
     if (comp.selectedLayers.length === 0) {{
-        alert("Selecciona primero la capa de video en la linea de tiempo.");
+        alert("Please select the video layer in the timeline first.");
         return;
     }}
     var layer = comp.selectedLayers[0];
@@ -178,15 +178,15 @@ def generate_ae_jsx(result: TrackResult, flip_x_scale: bool = None, flip_y_scale
         times.push(t0 + frames[i] / fps);
     }}
 
-    app.beginUndoGroup("Coach Stabilizer Suite - Posicion y Escala");
+    app.beginUndoGroup("Coach Stabilizer Suite - Position and Scale");
     try {{
         var tf = layer.property("ADBE Transform Group");
         tf.property("ADBE Anchor Point").setValue([{result.width / 2.0}, {result.height / 2.0}]);
         tf.property("ADBE Scale").setValuesAtTimes(times, scales);
         tf.property("ADBE Position").setValuesAtTimes(times, positions);
-        alert("Listo: se aplicaron " + times.length + " fotogramas clave (Posicion + Escala).");
+        alert("Done: applied " + times.length + " keyframes (Position + Scale).");
     }} catch (e) {{
-        alert("Error al aplicar keyframes: " + e.toString());
+        alert("Error applying keyframes: " + e.toString());
     }}
     app.endUndoGroup();
 }})();
@@ -199,11 +199,11 @@ def generate_ae_jsx(result: TrackResult, flip_x_scale: bool = None, flip_y_scale
         return f"""(function () {{
     var comp = app.project.activeItem;
     if (!comp || !(comp instanceof CompItem)) {{
-        alert("Abre primero tu composicion en After Effects.");
+        alert("Please open your composition in After Effects first.");
         return;
     }}
     if (comp.selectedLayers.length === 0) {{
-        alert("Selecciona primero la capa de video en la linea de tiempo.");
+        alert("Please select the video layer in the timeline first.");
         return;
     }}
     var layer = comp.selectedLayers[0];
@@ -220,16 +220,16 @@ def generate_ae_jsx(result: TrackResult, flip_x_scale: bool = None, flip_y_scale
         times.push(t0 + frames[i] / fps);
     }}
 
-    app.beginUndoGroup("Coach Stabilizer Suite - Posicionar bordes (Corner Pin)");
+    app.beginUndoGroup("Coach Stabilizer Suite - Corner Pin");
     try {{
         var fx = layer.property("ADBE Effect Parade").addProperty("ADBE Corner Pin");
         fx.property("ADBE Corner Pin-0001").setValuesAtTimes(times, ul);
         fx.property("ADBE Corner Pin-0002").setValuesAtTimes(times, ur);
         fx.property("ADBE Corner Pin-0003").setValuesAtTimes(times, ll);
         fx.property("ADBE Corner Pin-0004").setValuesAtTimes(times, lr);
-        alert("Listo: se aplicaron " + times.length + " fotogramas clave en Posicionar bordes.");
+        alert("Done: applied " + times.length + " keyframes to Corner Pin.");
     }} catch (e) {{
-        alert("Error al aplicar keyframes: " + e.toString());
+        alert("Error applying keyframes: " + e.toString());
     }}
     app.endUndoGroup();
 }})();
@@ -324,7 +324,7 @@ def parse_ae_txt(path: str) -> TrackResult:
             raw_data=arr.copy(),
             data=arr.copy(),
             confidences=conf,
-            mode_name="Importado (.txt Corner Pin)",
+            mode_name="Imported (.txt Corner Pin)",
         )
     elif buckets["position"]:
         n = len(buckets["position"])
@@ -356,9 +356,9 @@ def parse_ae_txt(path: str) -> TrackResult:
             raw_data=arr.copy(),
             data=arr.copy(),
             confidences=conf,
-            mode_name="Importado (.txt 2D)",
+            mode_name="Imported (.txt 2D)",
             flip_x_scale=neg_x,
             flip_y_scale=neg_y,
         )
     else:
-        raise ValueError("No se encontraron keyframes compatibles de Transform o Corner Pin en el archivo.")
+        raise ValueError("No compatible Transform or Corner Pin keyframes were found in the file.")

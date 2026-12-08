@@ -15,10 +15,10 @@ def _run_cli(args) -> int:
     target = os.path.abspath(args.target)
     ref = os.path.abspath(args.ref) if args.ref else ""
     if not os.path.exists(target):
-        print(f"ERROR: No existe el video terminado: {target}", file=sys.stderr)
+        print(f"ERROR: Target video does not exist: {target}", file=sys.stderr)
         return 1
     if args.mode != "stabilize_2d_noraw" and (not ref or not os.path.exists(ref)):
-        print(f"ERROR: Este modo requiere --ref válido: {ref}", file=sys.stderr)
+        print(f"ERROR: This mode requires a valid --ref video: {ref}", file=sys.stderr)
         return 1
 
     mask_mode = args.mask
@@ -76,14 +76,14 @@ def _run_cli(args) -> int:
     app_dir = os.path.dirname(os.path.abspath(__file__))
     out_dir = os.path.abspath(args.out_dir or os.path.join(app_dir, "output"))
     os.makedirs(out_dir, exist_ok=True)
-    stem = args.name or f"{os.path.splitext(os.path.basename(target))[0]}_estabilizado"
+    stem = args.name or f"{os.path.splitext(os.path.basename(target))[0]}_stabilized"
 
     txt_path = os.path.join(out_dir, f"{stem}.txt")
     jsx_path = os.path.join(out_dir, f"{stem}.jsx")
     save_ae_txt(txt_path, res, language=args.lang)
     save_ae_jsx(jsx_path, res)
-    print(f"Guardado TXT: {txt_path}", flush=True)
-    print(f"Guardado JSX: {jsx_path}", flush=True)
+    print(f"Saved TXT: {txt_path}", flush=True)
+    print(f"Saved JSX: {jsx_path}", flush=True)
 
     if args.render:
         vid_path = os.path.join(out_dir, f"{stem}.{args.ext.lstrip('.')}")
@@ -97,10 +97,10 @@ def _run_cli(args) -> int:
             use_nvenc=cfg.use_nvenc,
             progress_cb=on_prog,
         )
-        print(f"Video renderizado: {vid_path}", flush=True)
+        print(f"Rendered video: {vid_path}", flush=True)
 
     print(
-        f"Listo: {res.num_frames} frames | Pegar en AE en frame {res.start_frame_ae} "
+        f"Done: {res.num_frames} frames | Paste in AE at frame {res.start_frame_ae} "
         f"({res.start_target_sec:.4f}s @ {res.fps:.2f} fps)",
         flush=True,
     )
@@ -110,10 +110,10 @@ def _run_cli(args) -> int:
 def main():
     if len(sys.argv) > 1:
         p = argparse.ArgumentParser(
-            description="Coach Stabilizer Suite v1.15 (sin argumentos abre la interfaz gráfica)."
+            description="Coach Stabilizer Suite v1.15 (launches the GUI when run without arguments)."
         )
-        p.add_argument("--target", required=True, help="Video terminado HD (.webm / .mp4 / .mov)")
-        p.add_argument("--ref", default="", help="Video thumbnail empaquetado o RAW de referencia")
+        p.add_argument("--target", required=True, help="Finished HD target video (.webm / .mp4 / .mov)")
+        p.add_argument("--ref", default="", help="Packed thumbnail or RAW reference video")
         p.add_argument(
             "--mode",
             default="stabilize_auto",
@@ -128,27 +128,27 @@ def main():
             "--smooth",
             default="auto",
             choices=["auto", "off", "soft", "balanced", "strong", "ultra"],
-            help="Nivel de suavizado (por defecto 'auto': calibrado automáticamente al ruido del mapa)",
+            help="Smoothing level (default 'auto': automatically calibrated to map noise)",
         )
-        p.add_argument("--offset-frames", type=int, default=None, help="Desfase manual en frames (+ = target adelantado)")
-        p.add_argument("--no-auto-sync", action="store_true", help="Desactiva sincronización automática")
+        p.add_argument("--offset-frames", type=int, default=None, help="Manual offset in frames (+ = target ahead)")
+        p.add_argument("--no-auto-sync", action="store_true", help="Disable automatic sync")
         p.add_argument("--frame-start", type=int, default=0)
         p.add_argument("--frame-end", type=int, default=-1)
         p.add_argument("--fine-res", type=float, default=0.50)
-        p.add_argument("--conf", type=float, default=None, help="Umbral manual de confianza (si se omite, se calibra automáticamente)")
+        p.add_argument("--conf", type=float, default=None, help="Manual confidence threshold (auto-calibrated if omitted)")
         p.add_argument("--clahe", action="store_true")
-        p.add_argument("--gray", action="store_true", help="Usar ZNCC en gris en lugar de RGB por canal")
+        p.add_argument("--gray", action="store_true", help="Use grayscale ZNCC instead of per-channel RGB")
         p.add_argument("--flip-h", action="store_true")
         p.add_argument("--flip-v", action="store_true")
         p.add_argument("--no-repair", action="store_true")
         p.add_argument("--no-cuts", action="store_true")
-        p.add_argument("--fps", type=float, default=0.0, help="FPS de salida (0 = nativo; ej. 25 para deduplicar .mov a 30fps)")
-        p.add_argument("--noraw-anchor", default="floor", choices=["floor", "hip"], help="Ancla en modo sin RAW")
-        p.add_argument("--noraw-scale", default="hybrid", choices=["hybrid", "bones", "glow"], help="Escala en modo sin RAW")
-        p.add_argument("--lang", default="es", choices=["es", "en"])
-        p.add_argument("--out-dir", default="", help="Carpeta de salida (por defecto ./output)")
-        p.add_argument("--name", default="", help="Nombre base de los archivos de salida")
-        p.add_argument("--render", action="store_true", help="Renderiza también el video estabilizado")
+        p.add_argument("--fps", type=float, default=0.0, help="Output FPS (0 = native; e.g. 25 to deduplicate 30 fps .mov)")
+        p.add_argument("--noraw-anchor", default="floor", choices=["floor", "hip"], help="Anchor mode for no-RAW stabilization")
+        p.add_argument("--noraw-scale", default="hybrid", choices=["hybrid", "bones", "glow"], help="Scale mode for no-RAW stabilization")
+        p.add_argument("--lang", default="en", choices=["en", "es"], help="After Effects .txt export language (default 'en')")
+        p.add_argument("--out-dir", default="", help="Output directory (default ./output)")
+        p.add_argument("--name", default="", help="Base name for output files")
+        p.add_argument("--render", action="store_true", help="Also render the stabilized video")
         p.add_argument("--render-mode", default="stabilized", choices=["stabilized", "raw_over_target", "diff"])
         p.add_argument("--ext", default="mp4", choices=["mp4", "webm", "mov"])
         p.add_argument("--no-nvenc", action="store_true")

@@ -1,89 +1,89 @@
-# Arquitectura de la Aplicación
+# Application Architecture
 
-## Estructura de carpetas
+## Folder Structure
 
 ```text
 CoachStabilizerSuite/
-├── main.py                        # Punto de entrada PySide6 (lanza MainWindow)
-├── requirements.txt               # Dependencias base y notas opcionales CUDA/YOLO
-├── instalar_dependencias.bat      # Instalador interactivo para Windows
-├── LEEME.txt                      # Guía rápida de usuario
-├── presets/                       # Presets guardados por el usuario (user_presets.json)
-├── docs/                          # Documentación de contexto (esta carpeta)
-├── core/                          # Lógica pura (sin dependencias de Qt/GUI)
+├── main.py                        # PySide6 entry point (launches MainWindow)
+├── requirements.txt               # Core dependencies and optional CUDA/YOLO notes
+├── install_dependencies.bat       # Interactive Windows installer
+├── CHANGELOG.md                   # Changelog and quick user guide
+├── presets/                       # User-saved presets (user_presets.json)
+├── docs/                          # Context documentation (this folder)
+├── core/                          # Pure logic (no Qt/GUI dependencies)
 │   ├── __init__.py
-│   ├── hardware.py                # Detección CPU/CUDA/NVENC/YOLO + matchTemplate en GPU
-│   ├── video_io.py                # Lectura/seeking exacto, máscaras, CLAHE, FFmpegAlphaReader, VideoExporter
-│   ├── sync.py                    # Detector automático visual de desfase (SIFT + RANSAC)
-│   ├── glow.py                    # Medición radial FWHM de grosor de glow para JD Next
-│   ├── filters.py                 # Mediana, Savitzky-Golay, detección de cortes e interpolación
-│   ├── ae_export.py               # TrackResult, export/parse TXT (ES 9.0 / EN 8.0) y generador JSX
-│   ├── engines.py                 # JobConfig, 5 motores de rastreo/estabilización y renderizador
-│   └── presets.py                 # Presets por defecto y persistencia JSON
-└── ui/                            # Capa gráfica en PySide6
+│   ├── hardware.py                # CPU/CUDA/NVENC/YOLO detection + GPU matchTemplate
+│   ├── video_io.py                # Exact reading/seeking, masks, CLAHE, FFmpegAlphaReader, VideoExporter
+│   ├── sync.py                    # Automatic visual offset detector (SIFT + RANSAC)
+│   ├── glow.py                    # Radial FWHM glow width measurement for JD Next
+│   ├── filters.py                 # Median, Savitzky-Golay, cut detection, and interpolation
+│   ├── ae_export.py               # TrackResult, TXT export/parse (EN 8.0 default / ES 9.0), and JSX generator
+│   ├── engines.py                 # JobConfig, 5 tracking/stabilization engines, and renderer
+│   └── presets.py                 # Default presets and JSON persistence
+└── ui/                            # PySide6 graphical layer
     ├── __init__.py
-    ├── theme.py                   # Hoja de estilos oscura (DARK_QSS)
-    ├── preview_widget.py          # Visor HUD + QLabel con escalado proporcional
-    ├── timeline_widget.py         # Timeline interactivo con gráfica de confianza y rango [In..Out]
+    ├── theme.py                   # Dark stylesheet (DARK_QSS)
+    ├── preview_widget.py          # HUD viewer + proportionally scaled QLabel
+    ├── timeline_widget.py         # Interactive timeline with confidence graph and [In..Out] range
     ├── workers.py                 # QThreads: SyncWorker, TrackWorker, RenderWorker, QueueWorker
-    └── main_window.py             # Ventana principal tipo mini-editor (controles, visor, tabs)
+    └── main_window.py             # Mini-editor style main window (controls, viewer, tabs)
 ```
 
 ---
 
-## Modelos de datos principales
+## Core Data Models
 
 ### `JobConfig` (`core/engines.py`)
-Define todos los parámetros de un trabajo (usado tanto en ejecución inmediata como en `QueueItem`):
+Defines all parameters for a job (used for both immediate execution and `QueueItem`):
 - `mode`: `"copy_2d" | "stabilize_3d" | "stabilize_affine" | "stabilize_2d_ref" | "stabilize_2d_noraw"`
-- Entradas: `video_target`, `video_ref`, `video_ext_mask`, `mask_mode`, `flip_ref_h`, `flip_ref_v`
-- Sincronización y recorte: `start_target_sec`, `start_ref_sec`, `frame_start`, `frame_end`
-- Rastreo 2D: `scale_min`, `scale_max`, `scale_step`, `search_margin`, `fine_res`, `fine_radius`, `black_threshold`
-- Sin RAW (JD Next): `noraw_anchor` (`"floor" | "hip"`), `noraw_scale_mode` (`"hybrid" | "glow" | "bones"`)
-- Post-procesado: `conf_threshold`, `use_clahe`, `use_gpu`, `median_win`, `savgol_win`, `respect_cuts`, `auto_repair_bad`
-- Exportación (cola): `ae_lang`, `out_txt_path`, `out_jsx_path`, `out_video_path`, `use_nvenc`
+- Inputs: `video_target`, `video_ref`, `video_ext_mask`, `mask_mode`, `flip_ref_h`, `flip_ref_v`
+- Synchronization and trimming: `start_target_sec`, `start_ref_sec`, `frame_start`, `frame_end`
+- 2D tracking: `scale_min`, `scale_max`, `scale_step`, `search_margin`, `fine_res`, `fine_radius`, `black_threshold`
+- Without RAW (JD Next): `noraw_anchor` (`"floor" | "hip"`), `noraw_scale_mode` (`"hybrid" | "glow" | "bones"`)
+- Post-processing: `conf_threshold`, `use_clahe`, `use_gpu`, `median_win`, `savgol_win`, `respect_cuts`, `auto_repair_bad`
+- Export (queue): `ae_lang`, `out_txt_path`, `out_jsx_path`, `out_video_path`, `use_nvenc`
 
 ### `TrackResult` (`core/ae_export.py`)
-Resultado unificado que consume el mini-editor, los filtros en vivo, el exportador AE y el renderizador:
-- `kind`: `"transform_2d"` (shape `(N, 3)` → `[pos_x, pos_y, scale_pct]`) o `"corner_pin_3d"` (shape `(N, 4, 2)` → `[UL, UR, LL, LR]`).
-- `raw_data`: copia inmutable de los datos calculados (permite `Restaurar` en cualquier momento).
-- `data`: copia activa modificada por suavizado/interpolación.
-- `confidences`: arreglo `(N,)` en `[0.0, 1.0]` que alimenta la gráfica del timeline y la auto-reparación.
-- Metadatos de sincronización y flip: `fps`, `width`, `height`, `start_frame_ae`, `flip_ref_h`, `flip_ref_v`, `flip_x_scale`, `flip_y_scale`.
+Unified result consumed by the mini-editor, live filters, AE exporter, and renderer:
+- `kind`: `"transform_2d"` (shape `(N, 3)` → `[pos_x, pos_y, scale_pct]`) or `"corner_pin_3d"` (shape `(N, 4, 2)` → `[UL, UR, LL, LR]`).
+- `raw_data`: immutable copy of the computed data (allows restoring the original values at any time).
+- `data`: active copy modified by smoothing/interpolation.
+- `confidences`: `(N,)` array in `[0.0, 1.0]` powering the timeline graph and auto-repair.
+- Sync and flip metadata: `fps`, `width`, `height`, `start_frame_ae`, `flip_ref_h`, `flip_ref_v`, `flip_x_scale`, `flip_y_scale`.
 
 ---
 
-## Detalle de los motores (`core/engines.py`)
+## Engine Details (`core/engines.py`)
 
 1. **`copy_2d` / `stabilize_2d_ref` (`_run_2d_with_reference`):**
-   - Extrae silueta/máscara del RAW y calcula mapas de bordes Sobel (`compute_edges`, con CLAHE opcional).
-   - **Pasada gruesa local:** evalúa 5 escalas alrededor de `last_s` al 25% de resolución con `match_template_masked` (OpenCV CPU o `torch.nn.functional.conv2d` en CUDA).
-   - **Recuperación global:** si es el frame 0 o baja la correlación, barre todo `[scale_min .. scale_max]` al 20% de resolución.
-   - **Pasada fina subpíxel:** refina posición y escala en `fine_res` (por defecto 50%) dentro de un radio `fine_radius`, con interpolación parabólica en X, Y y escala.
-   - Si el modo es `stabilize_2d_ref`, invierte la transformación (`inv_s = 1 / sc`, desplazamiento invertido respecto al centro).
+   - Extracts the silhouette/mask from the RAW and computes Sobel edge maps (`compute_edges`, with optional CLAHE).
+   - **Local coarse pass:** evaluates 5 scales around `last_s` at 25% resolution using `match_template_masked` (OpenCV CPU or `torch.nn.functional.conv2d` on CUDA).
+   - **Global recovery:** on frame 0 or when correlation drops, sweeps the entire `[scale_min .. scale_max]` range at 20% resolution.
+   - **Subpixel fine pass:** refines position and scale at `fine_res` (default 50%) within a radius of `fine_radius`, using parabolic interpolation in X, Y, and scale.
+   - In `stabilize_2d_ref` mode, inverts the transform (`inv_s = 1 / sc`, inverted translation relative to center).
 
-2. **`stabilize_3d` y `stabilize_affine` (`_run_3d_homography`):**
-   - Trabaja a `fine_res` (50% por defecto = `960x540` para 1080p) para velocidad y para filtrar micro-artefactos de compresión o Topaz Video.
-   - Etapa 1: rastreo continuo desde `H_prev` mediante `cv2.findTransformECC` (`MOTION_HOMOGRAPHY` en 3D o `MOTION_AFFINE` en Afín) restringido estrictamente a `inputMask` (máscara erosionada del coach).
-   - Etapa 2 (fallback si `cc < 0.72`): detección global `SIFT` + `BFMatcher` (Lowe ratio `0.75`) + `findHomography`/`estimateAffine2D` con `RANSAC`, seguida de refinamiento `ECC`.
-   - Etapa 3 (fallback si `cc < conf_threshold`): intento `ECC` desde identidad; si sigue fallando, conserva `H_prev` y registra baja confianza para reparación posterior.
-   - Convierte `H` a resolución completa y proyecta las 4 esquinas en orden AE (`UL, UR, LL, LR`).
+2. **`stabilize_3d` and `stabilize_affine` (`_run_3d_homography`):**
+   - Runs at `fine_res` (default 50% = `960x540` for 1080p) for speed and to filter out micro-artifacts from compression or Topaz Video.
+   - Stage 1: continuous tracking from `H_prev` via `cv2.findTransformECC` (`MOTION_HOMOGRAPHY` for 3D or `MOTION_AFFINE` for Affine), strictly constrained to `inputMask` (eroded coach mask).
+   - Stage 2 (fallback if `cc < 0.72`): global `SIFT` detection + `BFMatcher` (Lowe ratio `0.75`) + `findHomography`/`estimateAffine2D` with `RANSAC`, followed by `ECC` refinement.
+   - Stage 3 (fallback if `cc < conf_threshold`): attempts `ECC` from identity; if it still fails, preserves `H_prev` and records low confidence for later repair.
+   - Scales `H` back to full resolution and projects the 4 corners in AE order (`UL, UR, LL, LR`).
 
 3. **`stabilize_2d_noraw` (`_run_2d_no_raw_pose` + `core/glow.py`):**
-   - Usa `YOLOv8n-Pose` (si `ultralytics` está instalado; en CUDA si disponible) o respaldo `cv2.HOGDescriptor` de OpenCV.
-   - Extrae punto ancla (`floor`: X de cadera + Y del tobillo más bajo; `hip`: centro de cadera) y altura anatómica (`distancia hombro-cadera * 3.1`).
-   - En modos `glow` e `hybrid`, llama a `measure_coach_glow_width` (`core/glow.py`), que:
-     - Construye una banda anular alrededor del esqueleto para ignorar neones lejanos del escenario.
-     - Muestrea hasta 64 perfiles normales al gradiente del contorno luminoso.
-     - Calcula el **FWHM** (ancho a media altura relativo al pico y baseline local) de cada perfil, descarta el 20% inferior y 20% superior y devuelve la mediana y la confianza por consistencia (MAD).
-   - Fusiona la escala por glow (`ref_glow / glow_smooth`) y por huesos (`ref_h / heights_smooth`) ponderando dinámicamente por la confianza de cada señal en cada fotograma.
+   - Uses `YOLOv8n-Pose` (if `ultralytics` is installed; on CUDA when available) or falls back to OpenCV's `cv2.HOGDescriptor`.
+   - Extracts the anchor point (`floor`: hip X + lowest ankle Y; `hip`: hip center) and anatomical height (`shoulder-hip distance * 3.1`).
+   - In `glow` and `hybrid` modes, calls `measure_coach_glow_width` (`core/glow.py`), which:
+     - Builds an annular band around the skeleton to ignore distant stage neons.
+     - Samples up to 64 profiles normal to the luminous contour gradient.
+     - Computes the **FWHM** (full width at half maximum relative to the local peak and baseline) of each profile, discards the bottom 20% and top 20%, and returns the median along with a consistency-based confidence score (MAD).
+   - Fuses glow-based scale (`ref_glow / glow_smooth`) and bone-based scale (`ref_h / heights_smooth`), dynamically weighting each signal by its per-frame confidence.
 
 ---
 
-## Concurrencia y rendimiento (`ui/workers.py`)
+## Concurrency and Performance (`ui/workers.py`)
 
-Toda operación pesada corre en `QThread` dedicados para no congelar la interfaz:
-- `SyncWorker`: ejecuta `detect_video_offset`.
-- `TrackWorker`: ejecuta `run_job` emitiendo progreso cada 10 frames y preview cada 5 frames.
-- `RenderWorker`: ejecuta `render_result_video` con `VideoExporter` (FFmpeg pipe o OpenCV fallback).
-- `QueueWorker`: recorre la lista `QueueItem` secuencialmente y guarda `.txt`, `.jsx` y opcionalmente `.mp4`.
+All heavy operations run in dedicated `QThread` instances to keep the UI responsive:
+- `SyncWorker`: executes `detect_video_offset`.
+- `TrackWorker`: executes `run_job`, emitting progress every 10 frames and a preview every 5 frames.
+- `RenderWorker`: executes `render_result_video` using `VideoExporter` (FFmpeg pipe or OpenCV fallback).
+- `QueueWorker`: iterates through the `QueueItem` list sequentially and writes `.txt`, `.jsx`, and optionally `.mp4`.

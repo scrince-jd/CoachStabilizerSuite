@@ -85,7 +85,7 @@ class JobConfig:
     auto_repair_bad: bool = True
 
     # Exportación directa opcional (para cola de tareas)
-    ae_lang: str = "es"
+    ae_lang: str = "en"
     out_txt_path: str = ""
     out_jsx_path: str = ""
     out_video_path: str = ""
@@ -176,12 +176,12 @@ def run_job(
     ):
         cfg.mask_mode = "packed_2_3"
         if log_cb:
-            log_cb("Máscara empaquetada 2/3 RGB + 1/3 Alfa detectada automáticamente.")
+            log_cb("Packed 2/3 RGB + 1/3 Alpha mask automatically detected.")
 
     sync_score = 0
     if cfg.auto_sync and cfg.mode != "stabilize_2d_noraw" and cfg.frame_start == 0:
         if progress_cb:
-            progress_cb(0, 100, "Sincronizando desfase automáticamente...")
+            progress_cb(0, 100, "Automatically syncing offset...")
         ini_t, ini_r, sync_score = detect_video_offset(
             cfg.video_target,
             cfg.video_ref,
@@ -255,7 +255,7 @@ def run_job(
             if n_refit > 0:
                 res.auto_info["borderline_refit"] = int(n_refit)
                 if log_cb:
-                    log_cb(f"Re-ajuste fino ({det_model}): {n_refit} frames de transición/fade/IRLS refinados en {det_model}.")
+                    log_cb(f"Fine re-fit ({det_model}): {n_refit} transition/fade/IRLS frames refined in {det_model}.")
         # Liberar cachés JPEG temporales de RAM
         for attr in ("_probe_frames", "_low_cache", "_rob_cache"):
             if hasattr(res, attr):
@@ -264,13 +264,13 @@ def run_job(
             probe_txt = ""
             if "d_hom_pos_2nd" in info:
                 probe_txt = (
-                    f" | Verif. Edge-ZNCC ({info['n_probes']} picos): "
-                    f"Δ3D={info['d_hom_aff_2nd']:+.4f}, Δafín={info['d_aff_sim_2nd']:+.4f}, Δrot={info['d_sim_pos_2nd']:+.4f}"
+                    f" | Edge-ZNCC verify ({info['n_probes']} peaks): "
+                    f"Δ3D={info['d_hom_aff_2nd']:+.4f}, Δaffine={info['d_aff_sim_2nd']:+.4f}, Δrot={info['d_sim_pos_2nd']:+.4f}"
                 )
             log_cb(
-                f"Modelo detectado automáticamente: {res.mode_name} "
-                f"(p99 suav.: persp={info['persp_px_p99']:.2f}px [SNR {info.get('snr_persp', 0):.1f}], "
-                f"sesgo={info['shear_px_p99']:.2f}px [SNR {info.get('snr_shear', 0):.1f}], "
+                f"Auto-detected model: {res.mode_name} "
+                f"(smooth p99: persp={info['persp_px_p99']:.2f}px [SNR {info.get('snr_persp', 0):.1f}], "
+                f"shear={info['shear_px_p99']:.2f}px [SNR {info.get('snr_shear', 0):.1f}], "
                 f"rot={info['rot_px_p99']:.2f}px / {info['rot_deg_p99']:.3f}°{probe_txt})."
             )
     elif cfg.mode == "stabilize_3d":
@@ -280,7 +280,7 @@ def run_job(
     elif cfg.mode == "stabilize_2d_noraw":
         res = _run_2d_no_raw_pose(cfg, progress_cb, preview_cb, log_cb, stop_check)
     else:
-        raise ValueError(f"Modo desconocido: {cfg.mode}")
+        raise ValueError(f"Unknown mode: {cfg.mode}")
 
     res.sync_score = sync_score
 
@@ -305,12 +305,12 @@ def run_job(
             eff_thr = res.auto_info.get("conf_threshold", cfg.conf_threshold)
             if fixed > 0:
                 thr_tag = f"auto <{eff_thr:.2f}" if cfg.auto_conf else f"<{eff_thr:.2f}"
-                log_cb(f"Auto-reparación ({thr_tag}): {fixed} frames dudosos/fuera de cuadro reparados.")
+                log_cb(f"Auto-repair ({thr_tag}): {fixed} low-confidence/out-of-frame frames repaired.")
             if cfg.smooth_preset != "off":
-                cut_msg = f" ({len(cuts)} cortes preservados)" if (cfg.respect_cuts and cuts) else ""
+                cut_msg = f" ({len(cuts)} cuts preserved)" if (cfg.respect_cuts and cuts) else ""
                 summary = format_auto_summary(res.auto_info)
                 extra = f" — {summary}" if summary else ""
-                log_cb(f"Suavizado '{cfg.smooth_preset}' aplicado{cut_msg}{extra}.")
+                log_cb(f"Smoothing '{cfg.smooth_preset}' applied{cut_msg}{extra}.")
 
     return res
 
@@ -338,7 +338,7 @@ def _run_2d_with_reference(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop
         try:
             alpha_reader = FFmpegAlphaReader(cfg.video_ref, meta_ref.width, meta_ref.height, start_sec=base_ref_frame / fps_ref)
         except Exception as e:
-            log(f"Aviso FFmpeg alfa: {e}. Usando modo fondo negro.")
+            log(f"FFmpeg alpha warning: {e}. Falling back to black-background mode.")
 
     exact_seek_capture(cap_fin, base_fin_frame)
     if alpha_reader is None:
@@ -354,9 +354,9 @@ def _run_2d_with_reference(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop
 
     use_gpu = bool(cfg.use_gpu and CUDA_AVAILABLE)
     log(
-        f"Modo {'Copiar 2D (RAW->Terminado)' if cfg.mode == 'copy_2d' else 'Estabilizar 2D (Ref)'} | "
+        f"Mode {'Copy 2D (RAW->Target)' if cfg.mode == 'copy_2d' else 'Stabilize 2D (Ref)'} | "
         f"{total} frames ({ancho}x{alto} @ {fps_fin:.2f} fps) | "
-        f"Motor: {'NVIDIA CUDA' if use_gpu else 'CPU'} | CLAHE: {'Sí' if cfg.use_clahe else 'No'}"
+        f"Engine: {'NVIDIA CUDA' if use_gpu else 'CPU'} | CLAHE: {'Yes' if cfg.use_clahe else 'No'}"
     )
 
     cx, cy = ancho / 2.0, alto / 2.0
@@ -383,7 +383,7 @@ def _run_2d_with_reference(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop
     try:
         while frame_i < total:
             if stop_check and stop_check():
-                log("Proceso detenido por el usuario. Conservando fotogramas calculados.")
+                log("Process stopped by user. Keeping computed frames.")
                 break
 
             ok_f, frame_fin = cap_fin.read()
@@ -522,7 +522,7 @@ def _run_2d_with_reference(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop
                 dt = max(time.time() - t0, 1e-6)
                 vel = frame_i / dt
                 eta = max(0.0, (total - frame_i) / max(vel, 1e-6))
-                msg = f"[{frame_i}/{total}] {vel:.1f} fps | ETA {eta:.0f}s | Conf {conf:.2f} | Pos ({out_px:.1f},{out_py:.1f}) Esc {out_scale_pct:.1f}%"
+                msg = f"[{frame_i}/{total}] {vel:.1f} fps | ETA {eta:.0f}s | Conf {conf:.2f} | Pos ({out_px:.1f},{out_py:.1f}) Scale {out_scale_pct:.1f}%"
                 progress_cb(frame_i, total, msg)
     finally:
         cap_fin.release()
@@ -543,7 +543,7 @@ def _run_2d_with_reference(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop
         raw_data=arr.copy(),
         data=arr.copy(),
         confidences=confs,
-        mode_name="Copiar 2D (RAW->Terminado)" if cfg.mode == "copy_2d" else "Estabilizar 2D (Con Ref)",
+        mode_name="Copy 2D (RAW->Target)" if cfg.mode == "copy_2d" else "Stabilize 2D (With Ref)",
         video_target_path=cfg.video_target,
         video_ref_path=cfg.video_ref,
         start_target_sec=base_fin_frame / fps_fin,
@@ -597,23 +597,23 @@ def _run_2d_no_raw_pose(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop_ch
     use_glow = scale_mode in ("glow", "hybrid")
 
     if use_alpha:
-        fps_msg = f" | Resampleo {src_fps:.2f} -> {out_fps:.2f} fps" if resample_fps else f" | {out_fps:.2f} fps"
-        log(f"Sin RAW v1.12: canal alfa nativo detectado (análisis {work_w}x{work_h}{fps_msg}).")
+        fps_msg = f" | Resample {src_fps:.2f} -> {out_fps:.2f} fps" if resample_fps else f" | {out_fps:.2f} fps"
+        log(f"No-RAW v1.12: native alpha channel detected (analysis {work_w}x{work_h}{fps_msg}).")
     elif resample_fps:
-        log(f"Sin RAW v1.12: resampleo de cadencia {src_fps:.2f} -> {out_fps:.2f} fps.")
+        log(f"No-RAW v1.12: frame-rate resample {src_fps:.2f} -> {out_fps:.2f} fps.")
 
     model = None
     device = "cuda:0" if (cfg.use_gpu and CUDA_AVAILABLE) else "cpu"
     if YOLO_AVAILABLE:
         try:
             from ultralytics import YOLO
-            log(f"Cargando modelo IA Pose (yolov8n-pose.pt) en {device} | Escala: {scale_mode} (multi-coach)...")
+            log(f"Loading AI Pose model (yolov8n-pose.pt) on {device} | Scale: {scale_mode} (multi-coach)...")
             model = YOLO("yolov8n-pose.pt")
         except Exception as e:
-            log(f"No se pudo iniciar YOLO-Pose ({e}). Usando respaldo OpenCV / alfa.")
+            log(f"Could not initialize YOLO-Pose ({e}). Falling back to OpenCV / alpha.")
             model = None
     else:
-        log(f"Ultralytics no instalado. Usando respaldo OpenCV / alfa | Escala sin RAW: {scale_mode}.")
+        log(f"Ultralytics not installed. Falling back to OpenCV / alpha | No-RAW scale: {scale_mode}.")
 
     hog = None
     if model is None:
@@ -727,7 +727,7 @@ def _run_2d_no_raw_pose(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop_ch
     try:
         while True:
             if stop_check and stop_check():
-                log("Estabilización sin RAW detenida por el usuario.")
+                log("No-RAW stabilization stopped by user.")
                 rd_stop.set()
                 break
             item = frame_q.get()
@@ -871,8 +871,8 @@ def _run_2d_no_raw_pose(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop_ch
             if use_alpha and cfg.frame_end < 0 and seen_active >= 25 and empty_streak >= tail_stop_thresh:
                 early_trimmed = True
                 log(
-                    f"Cola alfa vacía detectada ({empty_streak} frames desde f={last_active_idx + 1}); "
-                    f"deteniendo lectura y recortando a {last_active_idx + 1} frames activos."
+                    f"Empty alpha tail detected ({empty_streak} frames since f={last_active_idx + 1}); "
+                    f"stopping reader and trimming to {last_active_idx + 1} active frames."
                 )
                 rd_stop.set()
                 break
@@ -894,12 +894,12 @@ def _run_2d_no_raw_pose(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop_ch
     if use_alpha and last_active_idx >= 0 and last_active_idx + 1 < n_raw:
         n_keep = last_active_idx + 1
         if not early_trimmed:
-            log(f"Cola alfa final recortada automáticamente: {n_raw} -> {n_keep} frames activos.")
+            log(f"Trailing alpha tail automatically trimmed: {n_raw} -> {n_keep} active frames.")
 
     if n_keep <= 0:
         return TrackResult(
             kind="transform_2d", fps=out_fps, width=ancho, height=alto, start_frame_ae=base_out_frame,
-            mode_name="Estabilizar 2D sin RAW", video_target_path=cfg.video_target,
+            mode_name="Stabilize 2D No-RAW", video_target_path=cfg.video_target,
         )
 
     bones_arr = np.asarray(bones_list[:n_keep], dtype=np.float32)
@@ -944,9 +944,9 @@ def _run_2d_no_raw_pose(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop_ch
                 cut_align_keys=ca_keys, cut_align_vals=ca_vals,
                 **kw_alpha,
             )
-            log(f"Caché cruda sin RAW guardada: {cfg.noraw_cache_path}")
+            log(f"Raw No-RAW cache saved: {cfg.noraw_cache_path}")
         except Exception as e:
-            log(f"Aviso: no se pudo guardar caché sin RAW ({e}).")
+            log(f"Warning: could not save No-RAW cache ({e}).")
 
     out_data, confs, cuts, diag = solve_noraw_trajectory(
         width=ancho,
@@ -971,23 +971,23 @@ def _run_2d_no_raw_pose(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop_ch
     dt_tot = max(time.perf_counter() - t0, 1e-6)
     ginfo = diag.get("glow", {})
     if use_glow and not ginfo.get("used", False) and ginfo.get("reason"):
-        log(f"Glow descartado automáticamente ({ginfo['reason']}) -> usando escala multi-hueso.")
+        log(f"Glow automatically discarded ({ginfo['reason']}) -> using multi-bone scale.")
     elif use_glow and ginfo.get("used", False):
-        log(f"Glow validado vs huesos (corr={ginfo['corr']:+.2f}, slope={ginfo['slope']:+.2f}).")
+        log(f"Glow validated vs bones (corr={ginfo['corr']:+.2f}, slope={ginfo['slope']:+.2f}).")
 
     eff_mode = diag.get("eff_scale_mode", scale_mode)
     log(
-        f"Sin RAW v1.12 listo en {dt_tot:.1f}s ({n_raw / dt_tot:.1f} fps): "
-        f"{n_keep}F @ {out_fps:.2f} fps | Ref H={diag['ref_h_px']:.0f}px, Piso Y={diag['ref_ay_px']:.0f}px | "
-        f"Escala {diag['scale_min_pct']:.1f}%..{diag['scale_max_pct']:.1f}% (med {diag['scale_med_pct']:.1f}%) | "
-        f"Cortes: {diag['n_cuts']} ({diag['n_cut_reconciled']} reconciliados) | "
+        f"No-RAW v1.12 ready in {dt_tot:.1f}s ({n_raw / dt_tot:.1f} fps): "
+        f"{n_keep}F @ {out_fps:.2f} fps | Ref H={diag['ref_h_px']:.0f}px, Floor Y={diag['ref_ay_px']:.0f}px | "
+        f"Scale {diag['scale_min_pct']:.1f}%..{diag['scale_max_pct']:.1f}% (med {diag['scale_med_pct']:.1f}%) | "
+        f"Cuts: {diag['n_cuts']} ({diag['n_cut_reconciled']} reconciled) | "
         f"Coaches med={float(np.median(ndet_arr)):.0f}."
     )
 
-    scale_lbl = {"bones": "Multi-Hueso", "glow": "Glow JD Next", "hybrid": "Híbrido Huesos+Glow"}.get(eff_mode, eff_mode)
+    scale_lbl = {"bones": "Multi-Bone", "glow": "JD Next Glow", "hybrid": "Hybrid Bones+Glow"}.get(eff_mode, eff_mode)
     if use_alpha:
-        scale_lbl = f"Alfa+{scale_lbl}"
-    anc_lbl = "Piso" if cfg.noraw_anchor == "floor" else "Cadera"
+        scale_lbl = f"Alpha+{scale_lbl}"
+    anc_lbl = "Floor" if cfg.noraw_anchor == "floor" else "Hip"
     return TrackResult(
         kind="transform_2d",
         fps=out_fps,
@@ -997,7 +997,7 @@ def _run_2d_no_raw_pose(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop_ch
         raw_data=out_data.copy(),
         data=out_data.copy(),
         confidences=confs,
-        mode_name=f"Sin RAW ({scale_lbl} / {anc_lbl})",
+        mode_name=f"No-RAW ({scale_lbl} / {anc_lbl})",
         video_target_path=cfg.video_target,
         start_target_sec=start_sec,
         auto_info=diag,
@@ -1015,11 +1015,11 @@ def render_result_video(
 ):
     """Renderiza el video final usando los keyframes actuales (ya suavizados/reparados)."""
     if not result.video_target_path:
-        raise RuntimeError("No hay video fuente asociado a este resultado.")
+        raise RuntimeError("No source video associated with this result.")
 
     n = result.num_frames
     if n == 0:
-        raise RuntimeError("No hay keyframes para renderizar.")
+        raise RuntimeError("No keyframes to render.")
 
     need_ref = bool(render_mode in ("raw_over_target", "diff") and result.video_ref_path)
     exporter = VideoExporter(out_path, result.width, result.height, result.fps, use_nvenc=use_nvenc)
@@ -1149,7 +1149,7 @@ def render_result_video(
             exporter.write(out_fr)
             if progress_cb and ((i + 1) % 15 == 0 or i + 1 == n):
                 vel = (i + 1) / max(time.perf_counter() - t0, 1e-6)
-                progress_cb(i + 1, n, f"Renderizando [{i + 1}/{n}] {vel:.1f} fps...")
+                progress_cb(i + 1, n, f"Rendering [{i + 1}/{n}] {vel:.1f} fps...")
     finally:
         rd_stop.set()
         while not frame_q.empty():

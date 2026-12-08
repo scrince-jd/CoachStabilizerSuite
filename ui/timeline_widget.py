@@ -144,7 +144,7 @@ class ConfidenceTimeline(QWidget):
             p.drawText(
                 pad_x, top_y, w - 2 * pad_x, graph_h,
                 Qt.AlignCenter,
-                "Gráfica de confianza (procesa un video o importa un .txt para inspeccionar keyframes)",
+                "Confidence graph (process a video or import a .txt file to inspect keyframes)",
             )
 
         # Playhead actual

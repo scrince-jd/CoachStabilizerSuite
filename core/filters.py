@@ -20,13 +20,13 @@ from .auto_tune import (
 
 # Perfiles unificados de suavizado (clave -> (etiqueta UI, parámetros))
 SMOOTH_PRESETS: Dict[str, Tuple[str, Optional[dict]]] = {
-    "auto": ("Auto (calibrado por ruido — recomendado)", None),
-    "off": ("Off (crudo sin suavizar)", None),
-    "soft": ("Suave (máxima fidelidad)", {"piv": 5, "sr": 7, "sh": 11, "g": 15, "sg_2d": 5}),
-    "balanced": ("Balanceado (fijo medio)", {"piv": 7, "sr": 11, "sh": 15, "g": 21, "sg_2d": 7}),
-    "strong": ("Fuerte (esquinas muy firmes)", {"piv": 9, "sr": 13, "sh": 17, "g": 25, "sg_2d": 11}),
-    "ultra": ("Muy fuerte (cámara lenta)", {"piv": 13, "sr": 17, "sh": 21, "g": 31, "sg_2d": 15}),
-    "custom": ("Manual (Mediana / Savitzky-Golay)", None),
+    "auto": ("Auto (noise-calibrated — recommended)", None),
+    "off": ("Off (raw unsmoothed)", None),
+    "soft": ("Soft (maximum fidelity)", {"piv": 5, "sr": 7, "sh": 11, "g": 15, "sg_2d": 5}),
+    "balanced": ("Balanced (medium fixed)", {"piv": 7, "sr": 11, "sh": 15, "g": 21, "sg_2d": 7}),
+    "strong": ("Strong (very steady corners)", {"piv": 9, "sr": 13, "sh": 17, "g": 25, "sg_2d": 11}),
+    "ultra": ("Ultra (slow motion)", {"piv": 13, "sr": 17, "sh": 21, "g": 31, "sg_2d": 15}),
+    "custom": ("Manual (Median / Savitzky-Golay)", None),
 }
 
 
@@ -892,7 +892,7 @@ def classify_and_simplify_result(
         result.kind = "transform_2d"
         result.raw_data = arr2d.copy()
         result.data = arr2d.copy()
-        result.mode_name = "Auto → 2D Pura (Posición + Escala)"
+        result.mode_name = "Auto → Pure 2D (Position + Scale)"
         return "pos_scale", info
 
     if not has_persp and not has_shear:
@@ -901,7 +901,7 @@ def classify_and_simplify_result(
         c_out = np.array([cv2.perspectiveTransform(src_c, Hs_sim[i]).reshape(4, 2) for i in range(n)], dtype=np.float64)
         result.raw_data = c_out.copy()
         result.data = c_out.copy()
-        result.mode_name = "Auto → Similitud (Pos + Esc + Rot)"
+        result.mode_name = "Auto → Similarity (Pos + Scale + Rot)"
         return "similarity", info
 
     if not has_persp:
@@ -909,10 +909,10 @@ def classify_and_simplify_result(
         c_out = np.array([cv2.perspectiveTransform(src_c, Hs_aff[i]).reshape(4, 2) for i in range(n)], dtype=np.float64)
         result.raw_data = c_out.copy()
         result.data = c_out.copy()
-        result.mode_name = "Auto → Afín (Sin perspectiva 3D)"
+        result.mode_name = "Auto → Affine (No 3D perspective)"
         return "affine", info
 
-    result.mode_name = "Auto → 3D Completo (Perspectiva)"
+    result.mode_name = "Auto → Full 3D (Perspective)"
     return "homography", info
 
 

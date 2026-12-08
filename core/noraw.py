@@ -1110,10 +1110,10 @@ def solve_noraw_trajectory(
                 lg_sm = _smooth_segments_1d(lg_i, win_b, cuts, polyorder=2)
                 scale_glow = np.clip(ref_g / np.maximum(np.exp(lg_sm), 0.5), s_min, s_max)
             else:
-                glow_info["reason"] = f"glow no proporcional al zoom (corr={g_corr:+.2f}, slope={g_slope:+.2f})"
+                glow_info["reason"] = f"glow not proportional to zoom (corr={g_corr:+.2f}, slope={g_slope:+.2f})"
                 eff_scale_mode = "bones"
         else:
-            glow_info["reason"] = "pocos frames con glow válido"
+            glow_info["reason"] = "too few frames with valid glow"
             if eff_scale_mode == "hybrid":
                 eff_scale_mode = "bones"
 

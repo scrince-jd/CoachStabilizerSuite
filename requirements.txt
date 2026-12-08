@@ -2,6 +2,6 @@ PySide6>=6.6.0
 opencv-python>=4.9.0
 numpy>=1.26.0
 scipy>=1.11.0
-# Opcional (recomendado para GPU NVIDIA CUDA y estabilización sin RAW con IA Pose):
+# Optional (recommended for NVIDIA CUDA GPU acceleration and no-RAW AI Pose stabilization):
 # pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 # pip install ultralytics

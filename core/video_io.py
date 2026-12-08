@@ -10,12 +10,12 @@ import numpy as np
 
 
 MASK_MODES = {
-    "auto_black": "Auto (Fondo negro)",
-    "packed_2_3": "WebM empaquetado (2/3 RGB + 1/3 Alfa)",
-    "chroma_green": "Chroma verde",
-    "chroma_cyan": "Chroma cian",
-    "external_alpha": "Video máscara aparte",
-    "mov_alpha": "Canal alfa nativo (.mov/.webm vía FFmpeg)",
+    "auto_black": "Auto (Black background)",
+    "packed_2_3": "Packed WebM (2/3 RGB + 1/3 Alpha)",
+    "chroma_green": "Green chroma key",
+    "chroma_cyan": "Cyan chroma key",
+    "external_alpha": "Separate mask video",
+    "mov_alpha": "Native alpha channel (.mov/.webm via FFmpeg)",
 }
 
 
@@ -170,7 +170,7 @@ def probe_video(path: str) -> VideoMeta:
 
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
-        raise FileNotFoundError(f"No se pudo abrir el video: {path}")
+        raise FileNotFoundError(f"Could not open video: {path}")
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
@@ -326,7 +326,7 @@ class FFmpegAlphaReader:
     ):
         self.ffmpeg = shutil.which("ffmpeg")
         if not self.ffmpeg:
-            raise RuntimeError("FFmpeg no está instalado en el PATH para leer alfa nativo.")
+            raise RuntimeError("FFmpeg is not installed on PATH to read native alpha.")
         out_w, out_h = (int(out_size[0]), int(out_size[1])) if out_size is not None else (int(width), int(height))
         self.width = out_w
         self.height = out_h

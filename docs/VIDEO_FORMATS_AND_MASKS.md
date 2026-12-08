@@ -1,57 +1,57 @@
-# Formatos de Video, Máscaras y Detalles de Decodificación
+# Video Formats, Masks, and Decoding Details
 
-## 1. WebM empaquetado de Just Dance (`packed_2_3`)
+## 1. Just Dance Packed WebM (`packed_2_3`)
 
-Un formato muy habitual para los videos de referencia (*thumbnails* / extractos quietos) es un `.webm` (VP80) de resolución **`640x540`** (relación de aspecto ~`1.185`):
-- **2/3 superiores (`640x360`):** Imagen RGB del coach ya editado sobre fondo **cian sólido**.
-- **1/3 inferior (`640x180`):** Máscara alfa en blanco y negro comprimida verticalmente a la mitad de altura.
+A very common format for reference videos (*thumbnails* / static extracts) is a `.webm` (VP80) file with **`640x540`** resolution (aspect ratio ~`1.185`):
+- **Top 2/3 (`640x360`):** RGB image of the already-edited coach over a **solid cyan** background.
+- **Bottom 1/3 (`640x180`):** Black-and-white alpha mask vertically compressed to half height.
 
-### Manejo en la suite (`core/video_io.py` y `ui/main_window.py`)
-- Al cargar un `.webm` de referencia con relación `1.15 <= width/height <= 1.22`, la interfaz selecciona automáticamente el modo `WebM empaquetado (2/3 RGB + 1/3 Alfa)`.
-- `extract_rgb_and_mask` corta por proporción exacta (`round(h * 2 / 3)`), por lo que también funciona si ese video empaquetado fue reescalado previamente (por ejemplo, con Topaz Video).
-- Aplica umbral alto (`200`) y erosión opcional (`erode_px=2` en 3D/sync) para eliminar cualquier halo cian en el contorno antes de calcular `ECC`/`SIFT`.
-
----
-
-## 2. Referencias escaladas con Topaz Video
-
-Cuando el usuario reescala un coach de `360p` con **Topaz Video**, la IA suele introducir micro-texturas artificiales, halos de nitidez y ligero parpadeo temporal que no existen en el video terminado real de 1080p.
-
-**Mitigaciones implementadas:**
-- Tanto `compute_gray` como `compute_edges` aplican un `GaussianBlur(3, 3)` previo.
-- Los motores 3D y Afín calculan la transformación al 50% de resolución (`fine_res = 0.50`, es decir `960x540`) por defecto.
-- *Recomendación práctica:* Si el usuario tiene el `.webm` original de `640x540` con su canal alfa empaquetado, suele estabilizar incluso más firme que la versión de Topaz para calcular la homografía (y el resultado se aplica igualmente sobre el terminado 1080p original sin pérdida).
+### Handling in the Suite (`core/video_io.py` and `ui/main_window.py`)
+- When loading a reference `.webm` whose aspect ratio satisfies `1.15 <= width/height <= 1.22`, the UI automatically selects the `Packed WebM (2/3 RGB + 1/3 Alpha)` mode.
+- `extract_rgb_and_mask` splits by exact ratio (`round(h * 2 / 3)`), so it also works if the packed video was previously upscaled (for example, with Topaz Video).
+- Applies a high threshold (`200`) and optional erosion (`erode_px=2` in 3D/sync) to strip any cyan fringe along the edge before running `ECC`/`SIFT`.
 
 ---
 
-## 3. RAW invertido (espejo horizontal)
+## 2. Topaz Video Upscaled References
 
-Muchos RAWs de sesiones de captura vienen grabados en espejo horizontal respecto al video final.
-- `extract_rgb_and_mask(..., flip_h=True, flip_v=False)` voltea tanto el RGB como la máscara inmediatamente después de extraerlos.
-- Se aplica de forma coherente en:
-  - Previsualización en el mini-editor.
-  - Sincronizador automático (`core/sync.py`).
-  - Motores `copy_2d`, `stabilize_2d_ref`, `stabilize_3d`, `stabilize_affine`.
-  - Renderizado final (`render_result_video`).
+When upscaling a `360p` coach with **Topaz Video**, the AI often introduces artificial micro-textures, sharpening halos, and subtle temporal flicker that do not exist in the real 1080p final video.
 
----
-
-## 4. Seeking exacto en VP8/VP9 (`.webm`)
-
-En archivos `.webm` (VP8/VP9), `cv2.VideoCapture.set(cv2.CAP_PROP_POS_FRAMES, n)` frecuentemente salta al *keyframe* más cercano y provoca desfases de varios frames.
-- Por ello `exact_seek_capture` en `core/video_io.py` reinicia al frame `0` y avanza cuadro por cuadro usando `cap.grab()` (rápido, sin decodificar a BGR hasta el objetivo) para garantizar sincronía exacta al fotograma en los motores y el renderizado.
-- En la vista previa interactiva (`read_frame_at`), usa `exact_seek_capture` para `frame_idx < 400` en `.webm` y `CAP_PROP_POS_FRAMES` para saltos más largos por velocidad. *Nota para Antigravity:* si el usuario hace scrubbing fino en `.webm` más allá del frame 400 y nota imprecisión en preview, conviene mantener un `VideoCapture` persistente o decodificar desde el último keyframe.
+**Implemented mitigations:**
+- Both `compute_gray` and `compute_edges` apply a `GaussianBlur(3, 3)` pre-pass.
+- The 3D and Affine engines compute the transform at 50% resolution (`fine_res = 0.50`, i.e., `960x540`) by default.
+- *Practical tip:* If the original `640x540` `.webm` with its packed alpha channel is available, it often stabilizes even more steadily than the Topaz version for computing the homography (and the resulting transform is still applied losslessly to the original 1080p final video).
 
 ---
 
-## 5. Otros tipos de máscara y exportación de video
+## 3. Flipped RAW (Horizontal Mirror)
 
-- **Máscaras soportadas (`MASK_MODES`):**
-  - `auto_black`: umbral sobre `max(B, G, R)` + apertura/cierre morfológico.
-  - `packed_2_3`: 2/3 RGB arriba + 1/3 Alfa abajo.
-  - `chroma_green` / `chroma_cyan`: segmentación HSV.
-  - `external_alpha`: archivo de video máscara blanco/negro aparte.
-  - `mov_alpha`: lectura de canal alfa real (`bgra`) mediante subproceso `FFmpegAlphaReader`.
-- **Exportación (`VideoExporter`):**
-  - Usa `ffmpeg` por pipe (`rawvideo bgr24`) cuando está disponible: `.mp4` con `h264_nvenc` (si `use_nvenc=True`) o `libx264`, `.webm` con `libvpx-vp9`, `.mov` con `prores_ks`.
-  - Si no hay `ffmpeg`, hace fallback automático a `cv2.VideoWriter`.
+Many capture-session RAW recordings are mirrored horizontally relative to the final video.
+- `extract_rgb_and_mask(..., flip_h=True, flip_v=False)` flips both the RGB frame and the mask immediately after extraction.
+- Applied consistently across:
+  - Mini-editor preview.
+  - Automatic synchronizer (`core/sync.py`).
+  - `copy_2d`, `stabilize_2d_ref`, `stabilize_3d`, and `stabilize_affine` engines.
+  - Final video rendering (`render_result_video`).
+
+---
+
+## 4. Frame-Exact Seeking in VP8/VP9 (`.webm`)
+
+In `.webm` (VP8/VP9) files, `cv2.VideoCapture.set(cv2.CAP_PROP_POS_FRAMES, n)` frequently jumps to the nearest *keyframe*, causing offsets of several frames.
+- For this reason, `exact_seek_capture` in `core/video_io.py` resets to frame `0` and steps frame-by-frame using `cap.grab()` (fast, without decoding to BGR until reaching the target frame) to guarantee frame-accurate synchronization during tracking and rendering.
+- In the interactive preview (`read_frame_at`), it uses `exact_seek_capture` for `frame_idx < 400` on `.webm` files and `CAP_PROP_POS_FRAMES` for longer jumps to stay responsive. *Note for Antigravity:* if fine scrubbing on `.webm` beyond frame 400 shows preview inaccuracy, consider keeping a persistent `VideoCapture` instance open or decoding forward from the preceding keyframe.
+
+---
+
+## 5. Other Mask Types and Video Export
+
+- **Supported masks (`MASK_MODES`):**
+  - `auto_black`: threshold on `max(B, G, R)` + morphological opening/closing.
+  - `packed_2_3`: 2/3 RGB on top + 1/3 Alpha on bottom.
+  - `chroma_green` / `chroma_cyan`: HSV segmentation.
+  - `external_alpha`: separate black-and-white mask video file.
+  - `mov_alpha`: native alpha channel reading (`bgra`) via an `FFmpegAlphaReader` subprocess.
+- **Export (`VideoExporter`):**
+  - Uses piped `ffmpeg` (`rawvideo bgr24`) when available: `.mp4` with `h264_nvenc` (if `use_nvenc=True`) or `libx264`, `.webm` with `libvpx-vp9`, `.mov` with `prores_ks`.
+  - Automatically falls back to `cv2.VideoWriter` if `ffmpeg` is unavailable.

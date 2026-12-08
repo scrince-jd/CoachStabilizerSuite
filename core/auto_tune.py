@@ -608,18 +608,18 @@ def format_auto_summary(auto_info: Optional[dict]) -> str:
     parts: List[str] = []
     if "conf_threshold" in auto_info:
         tag = "auto" if auto_info.get("auto_conf") else "manual"
-        parts.append(f"umbral {auto_info['conf_threshold']:.2f} ({tag})")
+        parts.append(f"threshold {auto_info['conf_threshold']:.2f} ({tag})")
     if "win_3d" in auto_info:
         wp, wsr, wsh, wg = auto_info["win_3d"]
         ad = " adapt." if auto_info.get("ad_g") else ""
         parts.append(f"SG 3D ({wp}/{wsr}/{wsh}/{wg}{ad})")
     elif "win_2d" in auto_info:
         wpos, wsc = auto_info["win_2d"]
-        parts.append(f"SG 2D adapt. (pos={wpos}, esc={wsc})")
+        parts.append(f"SG 2D adapt. (pos={wpos}, scale={wsc})")
     if "sig_g_c" in auto_info:
         parts.append(f"σ_pos={auto_info.get('sig_pos', 0):.3f}px σ_3D={auto_info['sig_g_c']:.2f}px")
     elif "sig_pos" in auto_info and "sig_sc_pct" in auto_info:
-        parts.append(f"σ_pos={auto_info['sig_pos']:.3f}px σ_esc={auto_info['sig_sc_pct']:.4f}%")
+        parts.append(f"σ_pos={auto_info['sig_pos']:.3f}px σ_scale={auto_info['sig_sc_pct']:.4f}%")
     if "d_hom_pos_2nd" in auto_info:
         parts.append(f"Δedge={auto_info['d_hom_pos_2nd']:+.4f}")
     return " | ".join(parts)

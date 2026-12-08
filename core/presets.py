@@ -4,7 +4,7 @@ from typing import Dict, Any
 
 
 DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
-    "Just Dance: Auto — Thumbnail (calibración completa)": {
+    "Just Dance: Auto — Thumbnail (Full Calibration)": {
         "mode": "stabilize_auto",
         "mask_mode": "packed_2_3",
         "auto_sync": True,
@@ -18,9 +18,9 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 0,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
-    "Just Dance: Estabilizar 3D con Thumbnail (Forzar Corner Pin)": {
+    "Just Dance: Stabilize 3D with Thumbnail (Force Corner Pin)": {
         "mode": "stabilize_3d",
         "mask_mode": "packed_2_3",
         "auto_sync": True,
@@ -34,9 +34,9 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 0,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
-    "Just Dance: Estabilizar 2D con Thumbnail (Solo Posición + Escala)": {
+    "Just Dance: Stabilize 2D with Thumbnail (Position + Scale Only)": {
         "mode": "stabilize_2d_ref",
         "mask_mode": "packed_2_3",
         "auto_sync": True,
@@ -50,9 +50,9 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 0,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
-    "Just Dance: Estabilizar Afín con Thumbnail (Sin perspectiva 3D)": {
+    "Just Dance: Stabilize Affine with Thumbnail (No 3D Perspective)": {
         "mode": "stabilize_affine",
         "mask_mode": "packed_2_3",
         "auto_sync": True,
@@ -66,9 +66,9 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 0,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
-    "Just Dance: RAW -> Terminado (Fondo negro)": {
+    "Just Dance: RAW -> Final (Black Background)": {
         "mode": "copy_2d",
         "mask_mode": "auto_black",
         "auto_sync": True,
@@ -85,9 +85,9 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 5,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
-    "Just Dance: RAW Invertido (Espejo H) -> Terminado": {
+    "Just Dance: Flipped RAW (Mirror H) -> Final": {
         "mode": "copy_2d",
         "mask_mode": "auto_black",
         "auto_sync": True,
@@ -106,9 +106,9 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 5,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
-    "Just Dance: Sombras Duras (CLAHE)": {
+    "Just Dance: Harsh Shadows (CLAHE)": {
         "mode": "stabilize_3d",
         "mask_mode": "packed_2_3",
         "auto_sync": True,
@@ -121,9 +121,9 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 0,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
-    "Just Dance Next: Sin RAW (Híbrido Huesos + Glow)": {
+    "Just Dance Next: No RAW (Hybrid Bones + Glow)": {
         "mode": "stabilize_2d_noraw",
         "noraw_anchor": "floor",
         "noraw_scale_mode": "hybrid",
@@ -133,9 +133,9 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 9,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
-    "Just Dance Next: Sin RAW (Solo Grosor de Glow)": {
+    "Just Dance Next: No RAW (Glow Thickness Only)": {
         "mode": "stabilize_2d_noraw",
         "noraw_anchor": "floor",
         "noraw_scale_mode": "glow",
@@ -145,9 +145,9 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 11,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
-    "Estabilizar 2D sin RAW (Solo Huesos IA Pose)": {
+    "Stabilize 2D without RAW (AI Pose Bones Only)": {
         "mode": "stabilize_2d_noraw",
         "noraw_anchor": "floor",
         "noraw_scale_mode": "bones",
@@ -157,7 +157,7 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
         "respect_cuts": True,
         "median_win": 0,
         "savgol_win": 9,
-        "ae_lang": "es",
+        "ae_lang": "en",
     },
 }
 

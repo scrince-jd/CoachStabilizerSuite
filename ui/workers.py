@@ -126,7 +126,7 @@ class RenderWorker(QThread):
 class QueueItem:
     title: str
     cfg: JobConfig
-    status: str = "Pendiente"
+    status: str = "Pending"
     result: Optional[TrackResult] = None
 
 
@@ -150,11 +150,11 @@ class QueueWorker(QThread):
         for idx, item in enumerate(self.items):
             if self._stop:
                 break
-            if item.status == "Completado":
+            if item.status == "Completed":
                 continue
 
-            self.item_status.emit(idx, "Procesando...")
-            self.log_msg.emit(f"=== Cola [{idx + 1}/{len(self.items)}]: {item.title} ===")
+            self.item_status.emit(idx, "Processing...")
+            self.log_msg.emit(f"=== Queue [{idx + 1}/{len(self.items)}]: {item.title} ===")
             try:
                 res = run_job(
                     item.cfg,
@@ -165,10 +165,10 @@ class QueueWorker(QThread):
                 )
                 if item.cfg.out_txt_path:
                     save_ae_txt(item.cfg.out_txt_path, res, language=item.cfg.ae_lang)
-                    self.log_msg.emit(f"Guardado TXT: {item.cfg.out_txt_path}")
+                    self.log_msg.emit(f"Saved TXT: {item.cfg.out_txt_path}")
                 if item.cfg.out_jsx_path:
                     save_ae_jsx(item.cfg.out_jsx_path, res)
-                    self.log_msg.emit(f"Guardado JSX: {item.cfg.out_jsx_path}")
+                    self.log_msg.emit(f"Saved JSX: {item.cfg.out_jsx_path}")
                 if item.cfg.out_video_path and not self._stop:
                     rmode = "raw_over_target" if item.cfg.mode == "copy_2d" else "stabilized"
                     render_result_video(
@@ -180,14 +180,14 @@ class QueueWorker(QThread):
                         progress_cb=lambda c, t, m: self.progress.emit(c, t, m),
                         stop_check=lambda: self._stop,
                     )
-                    self.log_msg.emit(f"Video renderizado: {item.cfg.out_video_path}")
+                    self.log_msg.emit(f"Rendered video: {item.cfg.out_video_path}")
 
                 item.result = res
-                st = "Detenido (parcial)" if self._stop else "Completado"
+                st = "Stopped (partial)" if self._stop else "Completed"
                 self.item_status.emit(idx, st)
                 self.item_finished.emit(idx, res)
             except Exception as e:
                 self.item_status.emit(idx, f"Error: {e}")
-                self.log_msg.emit(f"Error en cola [{item.title}]: {e}")
+                self.log_msg.emit(f"Queue error [{item.title}]: {e}")
 
         self.all_finished.emit()

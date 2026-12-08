@@ -1,39 +1,39 @@
-# Hallazgos de Pruebas Reales, Limitaciones y Hoja de Ruta
+# Real-World Test Findings, Limitations, and Roadmap
 
-## 1. Hallazgos confirmados en pruebas reales
+## 1. Confirmed Findings from Real-World Testing
 
-### A. Por qué el resultado 3D se sentía *shaky*
-En pruebas sobre un mapa de 5312 frames (`Corr: 0.99–1.00`), el resultado visual se percibía tembloroso por tres motivos combinados:
-1. **`Mediana: 3` sin `Savitzky-Golay`:** la mediana de 3 frames tiende a repetir valores idénticos 2–3 frames seguidos, creando micro-escalones perceptibles a 25 fps.
-   - *Solución aplicada:* recomendar `Mediana: Off` + `Savitzky-Golay: 7–11` con `Anti-cortes` activo.
-2. **Efecto palanca en `Posicionar bordes` 3D:** al estimar una homografía de 8 grados de libertad sobre la silueta central del coach, una variación de ~0.5 px en inclinación se amplifica en las 4 esquinas de `1920x1080`, haciendo que el cuadro "respire".
-   - *Solución aplicada en v1.2:* se agregó el modo **`Estabilizar Afín (Anti-shaky)`** (6 grados de libertad, sin perspectiva proyectiva).
-3. **Frames dudosos en flashes / entrada / salida:** en el mapa probado había tramos aislados con saltos largos (ej. frames `2553–2558`, `3603–3608` y salida final `5196+`). Si se suaviza sin reparar esos tramos primero, los picos contaminan los frames vecinos.
-   - *Flujo recomendado:* `Restaurar` → `Reparar dudosos` (o `Interpolar [In-Out]`) → `Aplicar suavizado` (con `Anti-cortes`).
+### A. Why 3D Output Felt *Shaky*
+In testing on a 5312-frame map (`Corr: 0.99–1.00`), the visual output looked jittery due to three combined factors:
+1. **`Median: 3` without `Savitzky-Golay`:** a 3-frame median tends to repeat identical values for 2–3 consecutive frames, creating noticeable micro-steps at 25 fps.
+   - *Fix applied:* recommend `Median: Off` + `Savitzky-Golay: 7–11` with `Anti-cuts` enabled.
+2. **Corner leverage in 3D Corner Pin (`Posicionar bordes`):** when estimating an 8-DOF homography over the coach's central silhouette, a ~0.5 px tilt variation gets amplified at the 4 corners of `1920x1080`, causing the frame to "breathe".
+   - *Fix applied in v1.2:* added the **`Stabilize Affine (Anti-shaky)`** mode (6 degrees of freedom, no projective perspective).
+3. **Low-confidence frames during flashes / intro / outro:** the tested map had isolated spans with sharp jumps (e.g., frames `2553–2558`, `3603–3608`, and the final exit `5196+`). Smoothing before repairing those spans causes spikes to bleed into neighboring frames.
+   - *Recommended workflow:* `Restore` → `Repair bad frames` (or `Interpolate [In-Out]`) → `Apply smoothing` (with `Anti-cuts`).
 
-### B. Estabilización sin RAW en JD Next (Glow / Contorno)
-- **Ventaja real del glow:** cuando el glow forma parte de la capa del coach antes de la cámara, su grosor radial escala proporcionalmente al zoom y **no cambia cuando el coach se agacha**, a diferencia de la altura del cuerpo.
-- **Limitaciones inherentes:**
-  - El glow solo informa sobre **escala (zoom)**, no distingue si el coach caminó hacia un lado o si la cámara paneó, ni calcula sesgo 3D. Por eso la posición X/Y se apoya en el esqueleto (ancla al piso o cadera).
-  - Si el glow pulsa con el ritmo (cambia de brillo), un umbral fijo falla; por eso `core/glow.py` usa **FWHM** (ancho a media altura relativo al pico local), probado contra caídas del 40% en brillo con variación `< 0.25 px` en pruebas sintéticas.
-  - En alejamientos extremos, la compresión del video puede reducir el glow a 1–3 px borrosos; el modo **Híbrido (Huesos + Glow)** mitiga esto ponderando por confianza.
-  - **Pendiente de calibrar con video real de JD Next:** `core/glow.py` se validó con videos sintéticos de prueba (el usuario no tenía un clip de JD Next a la mano al crear v1.2). Conviene probarlo en mapas reales de JD Next y ajustar `min_contrast`, `max_r` o el mapa de energía (`val`/`sat`/color del glow) según los resultados reales.
+### B. RAW-less Stabilization in JD Next (Glow / Outline)
+- **Core advantage of glow:** when the glow is baked onto the coach layer prior to camera movement, its radial thickness scales proportionally with zoom and **does not change when the coach crouches**, unlike body height.
+- **Inherent limitations:**
+  - Glow only provides **scale (zoom)** information; it cannot distinguish between the coach walking sideways and the camera panning, nor can it estimate 3D skew. Therefore, X/Y position relies on the skeleton (floor or hip anchor).
+  - If the glow pulses to the beat (varying brightness), a fixed threshold fails; `core/glow.py` addresses this with **FWHM** (full width at half maximum relative to the local peak), validated against 40% brightness drops with `< 0.25 px` variance in synthetic tests.
+  - On extreme zoom-outs, video compression can shrink the glow to a blurry 1–3 px; **Hybrid (Bones + Glow)** mode mitigates this via confidence weighting.
+  - **Pending calibration on real JD Next footage:** `core/glow.py` was validated on synthetic test videos (no real JD Next clip was on hand when v1.2 was built). It should be tested on real JD Next maps to tune `min_contrast`, `max_r`, or the energy map (`val`/`sat`/glow color) based on real results.
 
 ---
 
-## 2. Ideas y mejoras recomendadas para continuar en Antigravity (v1.3+)
+## 2. Recommended Ideas and Improvements for Future Versions (v1.3+)
 
-1. **Calibración visual de Glow JD Next:**
-   - Añadir un modo de vista previa `"glow_debug"` en `ui/main_window.py` que dibuje sobre el coach la banda corporal y los rayos/muestras FWHM aceptadas para que el usuario vea exactamente qué está midiendo el detector de glow.
-   - Permitir seleccionar el **color objetivo del glow** (cuentagotas o selector HSV) para aislar glows de color específico frente a fondos brillantes.
-2. **Aceleración real de 3D / Afín y rendimiento de preview:**
-   - `ECC` y `SIFT` corren actualmente en CPU (~6 fps en 1080p al 50%). Se puede paralelizar por bloques/planos con `ProcessPoolExecutor` o acelerar la fase `ECC` con PyTorch CUDA (optimizador Gauss-Newton/Adam sobre `grid_sample` en GPU) para superar 30–60 fps en tarjetas NVIDIA.
-   - Mantener caché de `cv2.VideoCapture` abierto para el scrubbing del mini-editor en lugar de abrir y cerrar el archivo en cada `read_frame_at`, haciendo el playback y arrastre del timeline instantáneos incluso en `.webm`.
-3. **Exportación directa con canal alfa (`.mov` ProRes 4444 / WebM VP9 alpha):**
-   - Actualmente `VideoExporter` renderiza en `bgr24` sin alfa. Añadir soporte `bgra` + `prores_ks -profile:v 4444 -pix_fmt yuva444p10le` permitiría exportar el RAW ya movido/estabilizado con transparencia directa para Vegas Pro o AE.
-4. **Rastreo de fondo/piso para mapas sin RAW (estilo Mocha ligero):**
-   - En mapas sin RAW donde el escenario comparte cámara con el coach, enmascarar al coach usando YOLO-Seg/Pose y calcular flujo óptico / homografía sobre el **fondo (piso)** permitiría cancelar paneos, zooms y hasta perspectiva 3D conservando el 100% de los desplazamientos reales de la coreografía.
-5. **Atajos de teclado y edición fina de keyframes en el mini-editor:**
-   - Atajos tipo NLE: `Espacio` (Play/Pausa), `←`/`→` (±1 frame), `I`/`O` (Marcar In/Out), `Ctrl+Z` (Deshacer edición de keyframes), y un pequeño inspector numérico para editar o borrar keyframes individuales en la gráfica.
-6. **Instalación automática/verificación de entorno:**
-   - Detectar en `main.py` si existe GPU NVIDIA vía `nvidia-smi` sin PyTorch CUDA instalado y ofrecer en la UI un diálogo de ayuda rápida con el comando exacto para habilitar CUDA.
+1. **Visual JD Next Glow Calibration:**
+   - Add a `"glow_debug"` preview mode in `ui/main_window.py` that overlays the body band and accepted FWHM rays/samples on the coach so the user can see exactly what the glow detector is measuring.
+   - Allow picking a **target glow color** (eyedropper or HSV selector) to isolate a specific glow hue against bright backgrounds.
+2. **True 3D / Affine Acceleration and Preview Performance:**
+   - `ECC` and `SIFT` currently run on CPU (~6 fps on 1080p at 50% scale). This can be parallelized across chunks/shots with `ProcessPoolExecutor`, or the `ECC` stage can be accelerated with PyTorch CUDA (Gauss-Newton/Adam optimizer over `grid_sample` on GPU) to exceed 30–60 fps on NVIDIA GPUs.
+   - Keep an open `cv2.VideoCapture` cache for mini-editor scrubbing instead of opening and closing the file on every `read_frame_at` call, making playback and timeline dragging near-instant even on `.webm`.
+3. **Direct Alpha-Channel Video Export (`.mov` ProRes 4444 / WebM VP9 Alpha):**
+   - `VideoExporter` currently renders in `bgr24` without alpha. Adding `bgra` support + `prores_ks -profile:v 4444 -pix_fmt yuva444p10le` would allow exporting the tracked/stabilized RAW with native transparency directly for Vegas Pro or AE.
+4. **Background / Floor Tracking for RAW-less Maps (Mocha-Lite Style):**
+   - In RAW-less maps where the stage shares the camera with the coach, masking out the coach using YOLO-Seg/Pose and running optical flow / homography on the **background (floor)** would cancel pans, zooms, and even 3D perspective while preserving 100% of the dancer's real choreography movement.
+5. **Keyboard Shortcuts and Fine Keyframe Editing in the Mini-Editor:**
+   - NLE-style shortcuts: `Space` (Play/Pause), `←`/`→` (±1 frame), `I`/`O` (Mark In/Out), `Ctrl+Z` (Undo keyframe edit), plus a compact numeric inspector to edit or delete individual keyframes on the graph.
+6. **Automatic Environment Check / Setup Helper:**
+   - Detect in `main.py` whether an NVIDIA GPU is present via `nvidia-smi` without PyTorch CUDA installed, and show a quick-help dialog in the UI with the exact command to enable CUDA.

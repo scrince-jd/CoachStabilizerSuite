@@ -1,17 +1,17 @@
 @echo off
 echo ============================================
-echo   Instalando Coach Stabilizer Suite (Base)
+echo   Installing Coach Stabilizer Suite (Core)
 echo ============================================
 py -m pip install --upgrade pip
 py -m pip install PySide6 opencv-python numpy scipy
 echo.
-echo ¿Deseas instalar soporte NVIDIA CUDA (PyTorch) + IA Pose (Ultralytics)?
-echo (Requiere ~2.5 GB de descarga y tarjeta NVIDIA)
-choice /C SN /M "Presiona S para instalar NVIDIA/IA o N para omitir"
-if errorlevel 2 goto fin
+echo Do you want to install NVIDIA CUDA support (PyTorch) + AI Pose (Ultralytics)?
+echo (Requires ~2.5 GB download and an NVIDIA GPU)
+choice /C YN /M "Press Y to install NVIDIA/AI support or N to skip"
+if errorlevel 2 goto done
 py -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 py -m pip install ultralytics
-:fin
+:done
 echo.
-echo Instalacion terminada. Ejecuta: py main.py
+echo Installation complete. Run: py main.py
 pause

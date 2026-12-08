@@ -15,14 +15,14 @@ class VideoPreviewWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
 
-        self.hud_label = QLabel("Carga un video terminado y opcionalmente un RAW/Referencia para empezar.")
+        self.hud_label = QLabel("Load a target video and optionally a Reference / RAW video to begin.")
         self.hud_label.setStyleSheet(
             "background-color: #101216; color: #7ee787; padding: 5px 8px; "
             "border: 1px solid #2b2f3a; border-radius: 4px; font-family: Consolas, monospace;"
         )
         layout.addWidget(self.hud_label)
 
-        self.canvas = QLabel("Vista previa de video")
+        self.canvas = QLabel("Video preview")
         self.canvas.setAlignment(Qt.AlignCenter)
         self.canvas.setMinimumSize(480, 270)
         self.canvas.setStyleSheet(
