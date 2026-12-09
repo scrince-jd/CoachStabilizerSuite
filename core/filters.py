@@ -708,6 +708,19 @@ def classify_and_simplify_result(
     hi = (conf >= eff_thr) & (vis >= 0.80)
     if int(np.sum(hi)) < max(3, min(15, n // 4)):
         hi = (conf >= 0.50) & (vis >= 0.70)
+    c_tight_probe = eff_thr
+    if int(np.sum(hi)) >= 40:
+        cv_hi = conf[hi]
+        med_cv = float(np.median(cv_hi))
+        if med_cv >= 0.95:
+            mad_cv = float(np.median(np.abs(cv_hi - med_cv)))
+            q25_c, q75_c = np.percentile(cv_hi, [25.0, 75.0])
+            sig_cv = max(mad_cv / 0.67448975, float(q75_c - q25_c) * 0.7413)
+            c_tight = med_cv - max(0.015, 10.0 * sig_cv)
+            cand_hi = hi & (conf >= c_tight)
+            if int(np.sum(cand_hi)) >= int(0.90 * np.sum(hi)):
+                hi = cand_hi
+                c_tight_probe = max(eff_thr, c_tight)
     piv_sm = _prepare_smooth_pivots(result.pivots, n, W, Hh, valid_mask=hi if np.any(hi) else None)
     p_hd, A, g = decompose_homography_local(Hs, piv_sm)
     log_s, theta, u00, u01, u11 = _decompose_polar_2x2(A)
@@ -817,10 +830,20 @@ def classify_and_simplify_result(
             and bool(np.all(vis_ok_arr[max(0, int(pf["frame_idx"]) - 2) : min(n, int(pf["frame_idx"]) + 3)]))
         ]
         use_probes = interior_probes if len(interior_probes) >= 2 else probe_frames
+        if c_tight_probe > eff_thr:
+            tight_probes = [pf for pf in use_probes if float(pf.get("conf", 0.0)) >= c_tight_probe]
+            if len(tight_probes) >= 2:
+                use_probes = tight_probes
         probe_stats = verify_motion_model_probes(
             use_probes, W, Hh, min_conf=max(eff_thr, 0.56), use_color=use_color_probes
         )
-        if probe_stats is not None:
+        if probe_stats is not None and probe_stats.get("all_glitch"):
+            # Every candidate peak probe failed chromatic-split / edge-integrity checks:
+            # tighten Stage-1 fallback SNR gates so transient glitch bursts cannot promote to 3D/Affine.
+            has_persp = (persp_px >= persp_px_thr) and (snr_p >= 45.0 or persp_p95 >= 25.0)
+            has_shear = (shear_px >= shear_px_thr) and (snr_s >= 45.0 or shear_p95 >= 12.0)
+            has_rot = (rot_px >= rot_px_thr) and (snr_r >= 35.0 or rot_p95 >= 6.0)
+        elif probe_stats is not None:
             d_hp_2 = float(probe_stats.get("d_hom_pos_2nd", 0.0))
             d_hp_m = float(probe_stats.get("d_hom_pos_max", 0.0))
             d_ap_2 = float(probe_stats.get("d_aff_pos_2nd", d_hp_2))

@@ -97,7 +97,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app_dir: str):
         super().__init__()
         self.app_dir = app_dir
-        self.setWindowTitle("Coach Stabilizer Suite v1.15 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
+        self.setWindowTitle("Coach Stabilizer Suite v1.16 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
         self.resize(1420, 860)
         self.setStyleSheet(DARK_QSS)
         self.setAcceptDrops(True)

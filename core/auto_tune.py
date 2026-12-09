@@ -399,6 +399,7 @@ class PeakProbeCollector:
         ref_w: np.ndarray,
         mk_w: np.ndarray,
         min_conf: float = 0.62,
+        is_clean: bool = True,
     ):
         thr = max(0.62, float(min_conf))
         if conf < thr or vis < 0.85:
@@ -440,27 +441,40 @@ class PeakProbeCollector:
             "rot": rot_mag,
         }
 
+        clean_flag = bool(is_clean)
+        def _rank(sc_val: float, fi_val: int, is_c: Optional[bool] = None) -> Tuple[int, float]:
+            c_v = clean_flag if is_c is None else is_c
+            return (1 if c_v else 0, float(sc_val))
+
         accepted = False
         for key, sc in scores.items():
             cap_k = self._caps[key]
             lst = self._buckets[key]
+            cand_rk = _rank(sc, frame_idx, clean_flag)
             # Agrupar por cubeta fija `frame_idx // min_gap` (evita efecto "oruga" en rampas
             # monótonas de intro/outro donde un único slot se deslizaría hasta el borde de salida).
+            # Priorizar frames limpios (`is_clean=True`) sobre frames degradados/IRLS para que
+            # un glitch aislado con sesgo/perspectiva falsa nunca desplace picos limpios reales.
             cur_bin = frame_idx // max(1, self.min_gap)
             near_i = next((k for k, (_, fi) in enumerate(lst) if (fi // max(1, self.min_gap)) == cur_bin), -1)
             if near_i >= 0:
-                if sc > lst[near_i][0]:
+                old_sc, old_fi = lst[near_i]
+                old_c = bool(self._payloads.get(old_fi, {}).get("clean", True))
+                if cand_rk > _rank(old_sc, old_fi, old_c):
                     lst[near_i] = (sc, frame_idx)
-                    lst.sort(key=lambda x: x[0], reverse=True)
+                    lst.sort(key=lambda x: _rank(x[0], x[1], clean_flag if x[1] == frame_idx else bool(self._payloads.get(x[1], {}).get("clean", True))), reverse=True)
                     accepted = True
             elif len(lst) < cap_k:
                 lst.append((sc, frame_idx))
-                lst.sort(key=lambda x: x[0], reverse=True)
+                lst.sort(key=lambda x: _rank(x[0], x[1], clean_flag if x[1] == frame_idx else bool(self._payloads.get(x[1], {}).get("clean", True))), reverse=True)
                 accepted = True
-            elif sc > lst[-1][0]:
-                lst[-1] = (sc, frame_idx)
-                lst.sort(key=lambda x: x[0], reverse=True)
-                accepted = True
+            else:
+                last_sc, last_fi = lst[-1]
+                last_c = bool(self._payloads.get(last_fi, {}).get("clean", True))
+                if cand_rk > _rank(last_sc, last_fi, last_c):
+                    lst[-1] = (sc, frame_idx)
+                    lst.sort(key=lambda x: _rank(x[0], x[1], clean_flag if x[1] == frame_idx else bool(self._payloads.get(x[1], {}).get("clean", True))), reverse=True)
+                    accepted = True
 
         if accepted:
             if frame_idx not in self._payloads:
@@ -476,6 +490,7 @@ class PeakProbeCollector:
                     "piv": (cx, cy),
                     "conf": float(conf),
                     "vis": float(vis),
+                    "clean": clean_flag,
                 }
             # Liberar frames desplazados de todos los buckets
             keep = {fi for lst in self._buckets.values() for _, fi in lst}
@@ -495,6 +510,26 @@ def _zncc_1d(a: np.ndarray, b: np.ndarray) -> float:
     return float((x * y).sum() / dn) if dn > 1e-6 else 0.0
 
 
+def _is_chromatic_split(w_bgr: np.ndarray, ref_bgr: np.ndarray, mask_bool: np.ndarray) -> bool:
+    """
+    Detect RGB channel separation (chromatic aberration / horizontal RGB-split glitch)
+    by comparing median pairwise inter-channel Sobel gradient correlation against the reference.
+    Invariant to rigid/affine/3D warps, linear gain/tint (per-channel normalization), and R<->B swaps.
+    Skips detection if any channel lacks gradient contrast (e.g. single-channel spotlight).
+    """
+    if w_bgr.ndim != 3 or ref_bgr.ndim != 3 or int(mask_bool.sum()) < 80:
+        return False
+    we = [color_grad_mag(w_bgr[:, :, k])[mask_bool] for k in range(3)]
+    re = [color_grad_mag(ref_bgr[:, :, k])[mask_bool] for k in range(3)]
+    if any(float(a.std()) < 3.0 for a in we) or any(float(a.std()) < 3.0 for a in re):
+        return False
+    hd_pairs = sorted((_zncc_1d(we[2], we[1]), _zncc_1d(we[0], we[1]), _zncc_1d(we[2], we[0])))
+    rf_pairs = sorted((_zncc_1d(re[2], re[1]), _zncc_1d(re[0], re[1]), _zncc_1d(re[2], re[0])))
+    hd_med = hd_pairs[1]
+    rf_med = rf_pairs[1]
+    return bool(rf_med >= 0.35 and hd_med < 0.35 and (rf_med - hd_med) >= 0.22)
+
+
 def verify_motion_model_probes(
     probe_frames: List[dict],
     width: int,
@@ -506,8 +541,12 @@ def verify_motion_model_probes(
     Re-alinea cada fotograma pico desde su proyección local limpia en los 4 modelos
     (`pos_scale`, `similarity`, `affine`, `homography`) y mide la ganancia real de Edge-ZNCC
     (magnitud Sobel estrictamente dentro de la máscara erosionada).
+    Descarta sondas corruptas por aberración cromática / split RGB o glitch no rígido severo.
     """
     valid = [p for p in (probe_frames or []) if p.get("conf", 0.0) >= min_conf and p.get("vis", 0.0) >= 0.85]
+    clean_valid = [p for p in valid if p.get("clean", True)]
+    if len(clean_valid) >= 2:
+        valid = clean_valid
     if len(valid) < 2:
         return None
 
@@ -517,6 +556,7 @@ def verify_motion_model_probes(
     models = ("pos_scale", "similarity", "affine", "homography")
     scores: Dict[str, List[float]] = {m: [] for m in models}
     kern = np.ones((3, 3), np.uint8)
+    n_glitch = 0
 
     for p in valid:
         hd_bgr = cv2.imdecode(p["jpg"], cv2.IMREAD_COLOR)
@@ -535,6 +575,7 @@ def verify_motion_model_probes(
 
         ry = cv2.cvtColor(ref_w, cv2.COLOR_BGR2GRAY)
         re = color_grad_mag(ref_w)
+        re_y = color_grad_mag(ry)
         hd_y = cv2.cvtColor(hd_bgr, cv2.COLOR_BGR2GRAY)
         hd_blur = cv2.GaussianBlur(hd_bgr, (0, 0), blur_sigma) if blur_sigma > 0.05 else hd_bgr
 
@@ -546,6 +587,8 @@ def verify_motion_model_probes(
         H_ps0 = project_homography_local(H_raw, piv, "pos_scale")
 
         row_e = {}
+        best_e = -2.0
+        best_wb = None
         ok_all = True
         for mot in models:
             H0 = project_homography_local(H_raw, piv, mot)
@@ -567,14 +610,24 @@ def verify_motion_model_probes(
                 break
             w_bgr = cv2.warpPerspective(hd_blur, Hf, (rw, rh), flags=cv2.INTER_CUBIC)
             we = color_grad_mag(w_bgr)
-            row_e[mot] = _zncc_1d(re[ix], we[ix])
+            ev = _zncc_1d(re[ix], we[ix])
+            row_e[mot] = ev
+            if ev > best_e:
+                best_e = ev
+                best_wb = w_bgr
 
-        if ok_all:
+        if ok_all and best_wb is not None:
+            ez_y = _zncc_1d(re_y[ix], color_grad_mag(cv2.cvtColor(best_wb, cv2.COLOR_BGR2GRAY))[ix])
+            if _is_chromatic_split(best_wb, ref_w, ix) or max(best_e, ez_y) < 0.48:
+                n_glitch += 1
+                continue
             for mot in models:
                 scores[mot].append(row_e[mot])
 
     n_ok = len(scores["pos_scale"])
     if n_ok < 2:
+        if n_glitch >= 2:
+            return {"n_probes": n_ok, "n_glitch_rejected": n_glitch, "all_glitch": True}
         return None
 
     def _gain(hi_m: str, lo_m: str) -> Tuple[float, float]:
@@ -588,6 +641,7 @@ def verify_motion_model_probes(
     g_hp_max, g_hp_2 = _gain("homography", "pos_scale")
     return {
         "n_probes": n_ok,
+        "n_glitch_rejected": n_glitch,
         "d_hom_aff_max": round(g_ha_max, 5),
         "d_hom_aff_2nd": round(g_ha_2, 5),
         "d_aff_sim_max": round(g_as_max, 5),

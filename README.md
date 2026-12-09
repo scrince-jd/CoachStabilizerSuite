@@ -1,4 +1,4 @@
-# Coach Stabilizer Suite (`v1.15`)
+# Coach Stabilizer Suite (`v1.16`)
 
 A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **pixel-perfect 2D/3D/AI-Pose stabilization, tracking, and motion copying** of dancers (*coaches*) in **Just Dance / JD Next** editing workflows, with direct keyframe export for **Adobe After Effects** (English 8.0, Spanish 9.0, and language-independent `.jsx` ExtendScript) and video rendering via **FFmpeg / NVIDIA NVENC**.
 
@@ -9,6 +9,7 @@ A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **p
 - **Smart Auto-Stabilization (`stabilize_auto`):** automatically picks the simplest geometric model needed (`Pure 2D`, `Similarity`, `Affine`, or `Full 3D / Homography`) by validating real Edge-ZNCC gain on cached peak frames, with automatic camera-cut detection, adaptive confidence thresholding, and noise-calibrated smoothing.
 - **Automatic Visual Sync:** finds the exact frame offset between a finished HD video and its reference (no audio required), with `±1 F` fine-tuning and a live Magenta/Green overlay view.
 - **Robust Against Heavy VFX & Hard Transitions:**
+  - **Glitch & chromatic-aberration-proof auto-classification (`v1.16`):** excludes transient RGB-split/horizontal-scanline glitches and IRLS dips from `stabilize_auto` camera-model selection so pure 2D maps are never promoted to fake Affine/3D shear.
   - **Opaque partial occlusions (`v1.15`):** anchored GN-IC aligner using masked local patch ZNCC (`O(HW)` box filter) to lock through opening/closing curtains, doors, irises, wipes, and pop-ins.
   - **Extreme intros & outros (`v1.14`):** handles ultra-low edge visibility (down to a few dozen coach pixels) and very dark coaches wrapped in additive smoke/halo bloom.
   - **Foreground VFX & shadows (`v1.11`):** Tukey biweight IRLS refinement and native-DOF sequential re-refinement to reject flames, neon ribbons, dust, and partial shadows.
@@ -133,7 +134,7 @@ CoachStabilizerSuite/
 
 ## Version History & Documentation
 
-- **Full Changelog (`v1.2` → `v1.15`):** see [`CHANGELOG.md`](CHANGELOG.md).
+- **Full Changelog (`v1.2` → `v1.16`):** see [`CHANGELOG.md`](CHANGELOG.md).
 - **Technical Documentation (`docs/`):**
   - [`docs/README.md`](docs/README.md) — Documentation index
   - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Module architecture and data flow

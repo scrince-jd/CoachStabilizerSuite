@@ -263,10 +263,13 @@ def run_job(
         if log_cb and "persp_px_p99" in info:
             probe_txt = ""
             if "d_hom_pos_2nd" in info:
+                rej_s = f", {info['n_glitch_rejected']} glitch skipped" if info.get("n_glitch_rejected", 0) > 0 else ""
                 probe_txt = (
-                    f" | Edge-ZNCC verify ({info['n_probes']} peaks): "
+                    f" | Edge-ZNCC verify ({info['n_probes']} peaks{rej_s}): "
                     f"Δ3D={info['d_hom_aff_2nd']:+.4f}, Δaffine={info['d_aff_sim_2nd']:+.4f}, Δrot={info['d_sim_pos_2nd']:+.4f}"
                 )
+            elif info.get("all_glitch"):
+                probe_txt = f" | Edge-ZNCC verify: {info.get('n_glitch_rejected', 0)} glitch peaks skipped (strict SNR fallback)"
             log_cb(
                 f"Auto-detected model: {res.mode_name} "
                 f"(smooth p99: persp={info['persp_px_p99']:.2f}px [SNR {info.get('snr_persp', 0):.1f}], "

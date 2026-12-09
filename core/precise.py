@@ -3333,9 +3333,19 @@ def run_gn_homography(
                     if ok_enc:
                         rob_cache[len(Hs_list)] = (buf, ref_w.copy(), mk_w.copy())
 
-                if probe_collector is not None and not occ_locked:
+                if probe_collector is not None and not (occ_locked or dh_locked or lv_locked):
                     p_min_c = min(0.90, max(0.62, run_med_cc - 0.08)) if len(good_ccs) >= 15 else 0.62
-                    probe_collector.consider(len(Hs_list), H_sel, piv, best_cc, best_vis, hd_proc, ref_w, mk_w, min_conf=p_min_c)
+                    is_clean_p = True
+                    if robust_frames > rob_before_i and len(good_ccs) >= 30:
+                        g_arr = np.asarray(good_ccs, dtype=np.float64)
+                        g_mad = float(np.median(np.abs(g_arr - run_med_cc)))
+                        g_q25, g_q75 = np.percentile(g_arr, [25.0, 75.0])
+                        g_sig = max(g_mad / 0.67448975, float(g_q75 - g_q25) * 0.7413)
+                        is_clean_p = bool(best_cc >= (run_med_cc - max(0.015, 8.0 * g_sig)))
+                    probe_collector.consider(
+                        len(Hs_list), H_sel, piv, best_cc, best_vis, hd_proc, ref_w, mk_w,
+                        min_conf=p_min_c, is_clean=is_clean_p,
+                    )
 
             Hs_list.append(H_sel)
             conf_list.append(max(0.0, float(best_cc)))
