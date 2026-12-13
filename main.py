@@ -111,7 +111,7 @@ def _run_cli(args) -> int:
 def main():
     if len(sys.argv) > 1:
         p = argparse.ArgumentParser(
-            description="Coach Stabilizer Suite v1.18 (launches the GUI when run without arguments)."
+            description="Coach Stabilizer Suite v1.19 (launches the GUI when run without arguments)."
         )
         p.add_argument("--target", required=True, help="Finished HD target video (.webm / .mp4 / .mov)")
         p.add_argument("--ref", default="", help="Packed thumbnail or RAW reference video")

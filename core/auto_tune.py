@@ -316,11 +316,12 @@ def compute_auto_smooth_3d(
     wsh = max(wsh, wsr)
     wg = max(wg, wsh)
 
-    # En mapas 3D ultra-limpios (ej. Joone sig_g_c ~ 0.07 px), Savitzky-Golay adaptativo
-    # conserva sacudidas rápidas intencionales (12.5 Hz) y picos de inclinación a <0.3 px.
-    # En mapas con ruido alto (ej. DontStart sig_g_c ~ 2.89 px), SG directo elimina picos atípicos.
-    ad_sr = bool(sig_sr_c < 0.15)
-    ad_sh = bool(sig_sh_c < 0.20)
+    # En mapas 3D limpios, Savitzky-Golay adaptativo conserva transiciones bruscas de zoom
+    # (ej. DanzaKuduro f=785/881), sacudidas rápidas (12.5 Hz) y picos de inclinación sin redondeo.
+    # En perspectiva `g`, solo se activa adaptativo en mapas ultra-limpios (<0.35 px) para que
+    # el SG directo siga limpiando ruido de palanca en esquinas.
+    ad_sr = bool(sig_sr_c < 0.55)
+    ad_sh = bool(sig_sh_c < 0.40)
     ad_g = bool(sig_g_c < 0.35)
 
     return {

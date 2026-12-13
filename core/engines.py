@@ -1,3 +1,4 @@
+import os
 import queue
 import threading
 import time
@@ -271,13 +272,14 @@ def run_job(
     ):
         det_t_m, det_t_desc = detect_reference_mask_mode(cfg.video_target)
         meta_orig_target = probe_video(cfg.video_target)
+        meta_orig_ref = probe_video(orig_ref)
         inverted_mask_track = True
         cfg = replace(
             cfg,
             video_target=orig_ref,
             video_ref=orig_target,
             mask_mode=det_t_m,
-            fine_res=min(cfg.fine_res, 640.0 / float(max(meta_orig_target.width, 1))),
+            fine_res=min(cfg.fine_res, 640.0 / float(max(meta_orig_ref.width, 1))),
             start_target_sec=cfg.start_ref_sec,
             start_ref_sec=cfg.start_target_sec,
         )

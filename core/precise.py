@@ -29,6 +29,7 @@ import numpy as np
 from .ae_export import TrackResult
 from .auto_tune import (
     PeakProbeCollector,
+    _zncc_1d,
     color_grad_mag,
     color_grad_mag_u8,
     compute_auto_conf_threshold,
@@ -1584,6 +1585,60 @@ def gn_ic_align_partial_occ(
     return float(best[0]), H_out, float(best[2]), int(best[3]), float(best[4]), float(best[5]), float(best[6])
 
 
+def _eval_edge_zncc_w(
+    hd_bgr: np.ndarray,
+    ref_bgr: np.ndarray,
+    mk_u8: np.ndarray,
+    H_hd: Optional[np.ndarray],
+    Sr: np.ndarray,
+    cache: Optional[dict] = None,
+) -> float:
+    """Fast full-mask eroded Color-Gradient Edge-ZNCC (invariant to brightness/color shifts & shadows)."""
+    if H_hd is None:
+        return -1.0
+    Hr = Sr @ H_hd
+    if abs(float(Hr[2, 2])) < 1e-9 or not np.all(np.isfinite(Hr)):
+        return -1.0
+    Hr = Hr / float(Hr[2, 2])
+    rh, rw = ref_bgr.shape[:2]
+    if cache is not None and "re" in cache:
+        re = cache["re"]
+        ix = cache["ix"]
+    else:
+        me = cv2.erode(mk_u8, np.ones((3, 3), np.uint8), iterations=1)
+        ix = me > 0
+        if int(ix.sum()) < 60:
+            ix = mk_u8 > 0
+        re = color_grad_mag(ref_bgr)
+        if cache is not None:
+            cache["re"] = re
+            cache["ix"] = ix
+    if int(ix.sum()) < 40:
+        return -1.0
+    warped = cv2.warpPerspective(hd_bgr, Hr, (rw, rh), flags=cv2.INTER_LINEAR)
+    return float(_zncc_1d(re[ix], color_grad_mag(warped)[ix]))
+
+
+def _step_metrics_hd(H_a: np.ndarray, H_b: np.ndarray, piv_hd: Tuple[float, float]) -> Tuple[float, float, float]:
+    """Returns (dp_px, dlog_s, dg_max) between two HD->Ref homographies around coach pivot."""
+    try:
+        Ha = H_a / float(H_a[2, 2])
+        Hb = H_b / float(H_b[2, 2])
+        dg = max(abs(float(Ha[2, 0] - Hb[2, 0])), abs(float(Ha[2, 1] - Hb[2, 1])))
+        da = abs(float(np.linalg.det(Ha[:2, :2])))
+        db = abs(float(np.linalg.det(Hb[:2, :2])))
+        dls = 0.5 * abs(float(np.log(max(da, 1e-8) / max(db, 1e-8))))
+        c_pt = np.array([float(piv_hd[0]), float(piv_hd[1]), 1.0], dtype=np.float64)
+        qa = np.linalg.inv(Ha) @ c_pt
+        qb = np.linalg.inv(Hb) @ c_pt
+        if abs(qa[2]) < 1e-9 or abs(qb[2]) < 1e-9:
+            return 999.0, 1.0, dg
+        dp = float(np.hypot(qa[0] / qa[2] - qb[0] / qb[2], qa[1] / qa[2] - qb[1] / qb[2]))
+        return dp, dls, dg
+    except Exception:
+        return 999.0, 1.0, 1.0
+
+
 def _try_partial_occ_hd(
     hd_bgr: np.ndarray,
     ref_bgr: np.ndarray,
@@ -2792,6 +2847,7 @@ def run_gn_homography(
     rgb_frames = 0
     spotlight_frames = 0
     robust_frames = 0
+    precision_frames = 0
     dark_halo_frames = 0
     low_vis_frames = 0
     partial_occ_frames = 0
@@ -2835,6 +2891,18 @@ def run_gn_homography(
                     else 0.0
                 )
                 if dg_seed <= 1.8e-4 and is_valid_homography(H_chk, W, Hh):
+                    # Anti-drift check: if IRLS moved corners >8px on an already decent lock, verify full-mask Edge-ZNCC
+                    if cc_cur >= 0.65 and ref_in.ndim == 3:
+                        H_cur_hd = Sr_inv @ Hf_cur
+                        H_cur_hd /= float(H_cur_hd[2, 2])
+                        c_a = homography_to_corners(H_cur_hd, W, Hh)
+                        c_b = homography_to_corners(H_chk, W, Hh)
+                        if float(np.max(np.linalg.norm(c_a - c_b, axis=1))) > 8.0:
+                            ec_tmp: dict = {}
+                            ez_old = _eval_edge_zncc_w(hd_bgr, ref_in, mk_u8, H_cur_hd, Sr, ec_tmp)
+                            ez_new = _eval_edge_zncc_w(hd_bgr, ref_in, mk_u8, H_chk, Sr, ec_tmp)
+                            if ez_old >= 0.40 and ez_new < ez_old - 0.025:
+                                return cc_cur, Hf_cur, vis_cur
                     inl_conf = wcc * min(1.0, 0.30 + 0.85 * inl)
                     robust_frames += 1
                     return max(cc_cur, inl_conf), H_rob, vis_rob
@@ -2958,6 +3026,7 @@ def run_gn_homography(
         piv_ref_w: Optional[Tuple[float, float]] = None,
         allow_ps_restart: bool = True,
         prev_cc: float = 0.0,
+        force_both: bool = False,
     ):
         nonlocal y_win_streak, rgb_win_streak, last_y_margin, y_frames, rgb_frames
         if not allow_color:
@@ -2965,7 +3034,7 @@ def run_gn_homography(
             y_frames += 1
             return _refine_single_space(hd_bgr, ref_y, mk_u8, H_hd0, wide_margin, skip_coarse, piv_ref_w, allow_ps_restart, prev_cc)
 
-        is_probe = (frame_idx % 60 == 0)
+        is_probe = (frame_idx % 60 == 0) or force_both
         # Vía rápida RGB para mapas con tintes de color (ej. DontStart) y versos UV:
         # aprovecha `skip_coarse` cuando el rastreo es estable (>=0.945) con respaldo grueso si cae.
         if rgb_win_streak >= 5 and not is_probe:
@@ -2989,7 +3058,7 @@ def run_gn_homography(
                 cc_y, H_y, vis_y = cc_y2, H_y2, vis_y2
 
         # 1) Match casi perfecto en luminancia pura: sin sesgo 4:2:0 y 3x más rápido
-        if H_y is not None and cc_y >= 0.985 and vis_y >= 0.85:
+        if (not force_both) and H_y is not None and cc_y >= 0.985 and vis_y >= 0.85:
             y_win_streak += 1
             rgb_win_streak = 0
             y_frames += 1
@@ -3013,6 +3082,21 @@ def run_gn_homography(
             last_y_margin = float(cc_y - cc_rgb)
             if max(cc_y, cc_rgb) >= 0.55:
                 y_rgb_margins.append(last_y_margin)
+            if force_both:
+                # Arbitrate Y vs RGB via full-mask Edge-ZNCC in precision mode
+                ec_p: dict = {}
+                ez_y = _eval_edge_zncc_w(hd_bgr, ref_bgr, mk_u8, H_y, Sr, ec_p)
+                ez_r = _eval_edge_zncc_w(hd_bgr, ref_bgr, mk_u8, H_rgb, Sr, ec_p)
+                if ez_r > ez_y + 0.02:
+                    rgb_win_streak += 1
+                    y_win_streak = 0
+                    rgb_frames += 1
+                    return cc_rgb, H_rgb, vis_rgb
+                if ez_y > ez_r + 0.02:
+                    y_win_streak += 1
+                    rgb_win_streak = 0
+                    y_frames += 1
+                    return cc_y, H_y, vis_y
         if H_y is not None and (H_rgb is None or cc_y >= cc_rgb + 0.025):
             y_win_streak += 1
             rgb_win_streak = 0
@@ -3036,6 +3120,10 @@ def run_gn_homography(
     H_prev2: Optional[np.ndarray] = None
     prev_lv_locked = False
     prev_occ_locked = False
+    prev_dh_locked = False
+    precision_cooldown = 0
+    prev_roi_bgr: Optional[np.ndarray] = None
+    prev_roi_std: float = -1.0
     sift_calls = 0
     sift_edge_hits = 0
     sift_skipped = 0
@@ -3088,6 +3176,10 @@ def run_gn_homography(
                 H_prev2 = None
                 prev_lv_locked = False
                 prev_occ_locked = False
+                prev_dh_locked = False
+                precision_cooldown = 0
+                prev_roi_bgr = None
+                prev_roi_std = -1.0
             else:
                 piv_w = (float(xs.mean()), float(ys.mean()))
                 p_ref = Sr_inv @ np.array([piv_w[0], piv_w[1], 1.0], dtype=np.float64)
@@ -3107,8 +3199,31 @@ def run_gn_homography(
                 lv_locked = False
                 dh_locked = False
                 occ_locked = False
+                ez_cache: dict = {}
                 if H_prev is not None:
                     H_guess = H_prev
+                    motion_stress = False
+                    if H_prev2 is not None:
+                        dp_pr, dls_pr, dg_pr = _step_metrics_hd(H_prev, H_prev2, piv)
+                        motion_stress = (dp_pr > 14.0) or (dls_pr > 0.015) or (dg_pr > 0.6e-4)
+
+                    # Detect sudden lighting / color / shadow shift inside the coach ROI (~0.05 ms)
+                    light_stress = False
+                    crop_ls, _, _ = _blur_hd_roi(hd_proc, Sr @ H_prev, xs, ys, is_color=True, sigma=0.0, margin=8)
+                    if crop_ls is not None and crop_ls.size >= 150:
+                        c_sm = crop_ls[::4, ::4]
+                        cur_bgr = c_sm.reshape(-1, 3).mean(axis=0).astype(np.float64)
+                        cur_std = float(c_sm.std())
+                        if prev_roi_bgr is not None:
+                            if float(np.max(np.abs(cur_bgr - prev_roi_bgr))) >= 10.0 or abs(cur_std - prev_roi_std) >= 7.0:
+                                light_stress = True
+                        prev_roi_bgr = cur_bgr
+                        prev_roi_std = cur_std
+
+                    if motion_stress or light_stress or prev_dh_locked or prev_occ_locked or prev_lv_locked:
+                        precision_cooldown = max(precision_cooldown, 3)
+                    in_precision = precision_cooldown > 0
+
                     prev_ok_vel = (
                         prev_lv_locked
                         or prev_occ_locked
@@ -3137,7 +3252,8 @@ def run_gn_homography(
                                     pass
                     prev_cc_val = float(conf_list[-1]) if conf_list else 0.0
                     can_skip = (
-                        len(conf_list) >= 2
+                        (not in_precision)
+                        and len(conf_list) >= 2
                         and conf_list[-1] >= 0.945
                         and conf_list[-2] >= 0.945
                         and abs(conf_list[-1] - conf_list[-2]) < 0.015
@@ -3146,20 +3262,84 @@ def run_gn_homography(
                     steady_dim = (sift_fail_streak >= 2 and len(conf_list) >= 2 and 0.58 <= conf_list[-1] < 0.82)
                     if not prev_lv_locked:
                         cc, Hn, vv = _refine_pair(
-                            hd_proc, ref_w, mk_w, H_guess, wide_margin=80, skip_coarse=can_skip,
-                            frame_idx=i, piv_ref_w=piv_w, allow_ps_restart=not steady_dim, prev_cc=prev_cc_val,
+                            hd_proc, ref_w, mk_w, H_guess, wide_margin=(100 if in_precision else 80), skip_coarse=can_skip,
+                            frame_idx=i, piv_ref_w=piv_w, allow_ps_restart=(not steady_dim) or in_precision,
+                            prev_cc=prev_cc_val, force_both=in_precision,
                         )
                         if Hn is not None and cc > best_cc:
                             best_cc, H_sel, best_vis = cc, Hn, vv
-                        g_jump_prev = (
-                            H_sel is not None
-                            and motion == "homography"
-                            and max(
-                                abs(float(H_sel[2, 0] - H_prev[2, 0])),
-                                abs(float(H_sel[2, 1] - H_prev[2, 1])),
-                            ) > 1.5e-4
+                        dp_cur, dls_cur, dg_cur = _step_metrics_hd(H_sel, H_prev, piv) if H_sel is not None else (999.0, 1.0, 1.0)
+                        g_jump_prev = (H_sel is not None and motion == "homography" and dg_cur > 1.5e-4)
+                        cc_dip_thr = min(0.88, max(0.55, run_med_cc - 0.045)) if len(good_ccs) >= 15 else 0.85
+                        sudden_drop = (prev_cc_val - best_cc) > 0.025
+                        cc_dip = (H_sel is None) or (best_cc < cc_dip_thr) or sudden_drop
+                        geom_jump = (H_sel is not None) and (dp_cur > 22.0 or dls_cur > 0.022 or dg_cur > 1.2e-4)
+
+                        # Automatic Precision Mode (v1.19): on fast zooms, jumps, color shifts, shadows, or dips,
+                        # verify full-mask Edge-ZNCC and run multi-seed full-DOF search in BOTH Y & RGB when needed.
+                        trigger_precision = (
+                            (cc_dip or geom_jump or (in_precision and best_cc < min(0.95, run_med_cc - 0.015)))
+                            and not (steady_dim and not geom_jump and abs(best_cc - prev_cc_val) < 0.03)
                         )
-                        if (best_cc < retry_thr or g_jump_prev) and H_guess is not H_prev and not (steady_dim and abs(best_cc - conf_list[-1]) < 0.05):
+                        if trigger_precision:
+                            best_ez = _eval_edge_zncc_w(hd_proc, ref_w, mk_w, H_sel, Sr, ez_cache) if H_sel is not None else -1.0
+                            # Skip expensive multi-seed sweep on steady color-shifted plateaus already verified sharp by Edge-ZNCC
+                            already_sharp = (
+                                H_sel is not None
+                                and (not geom_jump)
+                                and (not motion_stress)
+                                and (not light_stress)
+                                and (not sudden_drop)
+                                and best_ez >= 0.65
+                                and abs(best_cc - prev_cc_val) < 0.025
+                            )
+                            if not already_sharp:
+                                precision_frames += 1
+                                precision_cooldown = max(precision_cooldown, 3)
+
+                                def _consider_prec(cc_c: float, H_c: Optional[np.ndarray], vis_c: float):
+                                    nonlocal best_cc, H_sel, best_vis, best_ez
+                                    if H_c is None or vis_c < 0.45:
+                                        return
+                                    ez_c = _eval_edge_zncc_w(hd_proc, ref_w, mk_w, H_c, Sr, ez_cache)
+                                    if H_sel is None:
+                                        best_cc, H_sel, best_vis, best_ez = cc_c, H_c, vis_c, ez_c
+                                    elif ez_c >= best_ez + 0.015 or (ez_c >= best_ez - 0.008 and cc_c > best_cc + 0.02):
+                                        best_cc, H_sel, best_vis, best_ez = cc_c, H_c, vis_c, ez_c
+
+                                if H_guess is not H_prev or geom_jump:
+                                    cc_p, H_p, vv_p = _refine_pair(
+                                        hd_proc, ref_w, mk_w, H_prev, wide_margin=108, skip_coarse=False,
+                                        frame_idx=i, piv_ref_w=piv_w, allow_ps_restart=True,
+                                        prev_cc=0.0, force_both=True,
+                                    )
+                                    _consider_prec(cc_p, H_p, vv_p)
+
+                                # Dedicated pos_scale -> full-DOF coarse-to-fine restart in Y & RGB from H_prev
+                                if motion in ("homography", "affine") and (best_ez < 0.78 or cc_dip or geom_jump):
+                                    H_r_pr = Sr @ project_homography_local(H_prev, piv, "pos_scale")
+                                    H_r_pr /= float(H_r_pr[2, 2])
+                                    ref_y_p = cv2.cvtColor(ref_w, cv2.COLOR_BGR2GRAY)
+                                    spaces_p = [ref_y_p, ref_w] if allow_color else [ref_y_p]
+                                    for sp_ref in spaces_p:
+                                        _, H_ps_c, _ = gn_ic_align(
+                                            hd_proc, sp_ref, mk_w, H_r_pr, motion="pos_scale",
+                                            max_iter=20, eps=0.01, blur_sigma=max(0.5, blur_sigma * 1.25),
+                                            roi_margin=108, start_cubic=False,
+                                        )
+                                        if H_ps_c is not None:
+                                            cc_m, H_m, vv_m = gn_ic_align(
+                                                hd_proc, sp_ref, mk_w, H_ps_c, motion=motion,
+                                                max_iter=24, eps=0.002, blur_sigma=_effective_blur_sigma(H_ps_c, piv_w, blur_sigma),
+                                                roi_margin=96, start_cubic=True,
+                                            )
+                                            if H_m is not None:
+                                                H_m_hd = Sr_inv @ H_m
+                                                H_m_hd /= float(H_m_hd[2, 2])
+                                                if is_valid_homography(H_m_hd, W, Hh):
+                                                    eff_m = cc_m * min(1.0, vv_m / 0.55) if vv_m < 0.55 else cc_m
+                                                    _consider_prec(eff_m, H_m_hd, vv_m)
+                        elif (best_cc < retry_thr or g_jump_prev) and H_guess is not H_prev and not (steady_dim and abs(best_cc - conf_list[-1]) < 0.05):
                             cc, Hn, vv = _refine_pair(
                                 hd_proc, ref_w, mk_w, H_prev, wide_margin=100, skip_coarse=False,
                                 frame_idx=i, piv_ref_w=piv_w, allow_ps_restart=not steady_dim, prev_cc=prev_cc_val,
@@ -3185,9 +3365,17 @@ def run_gn_homography(
                             heavy_smoke=False, blur_sigma=blur_sigma,
                         )
                         if dh_H is not None and dh_cc >= 0.72 and dh_cc > best_cc + 0.04:
-                            best_cc, H_sel, best_vis = dh_cc, dh_H, dh_vis
-                            dark_halo_frames += 1
-                            dh_locked = True
+                            # Anti-hijack Edge-ZNCC gate: never overwrite a sharp 3D lock with a degraded 3-DOF core match
+                            allow_dh = True
+                            if H_sel is not None and best_cc >= 0.45:
+                                ez_sel = _eval_edge_zncc_w(hd_proc, ref_w, mk_w, H_sel, Sr, ez_cache)
+                                ez_dh = _eval_edge_zncc_w(hd_proc, ref_w, mk_w, dh_H, Sr, ez_cache)
+                                allow_dh = (ez_dh >= ez_sel + 0.015) or (ez_sel < 0.35 and ez_dh >= ez_sel - 0.02)
+                            if allow_dh:
+                                best_cc, H_sel, best_vis = dh_cc, dh_H, dh_vis
+                                dark_halo_frames += 1
+                                dh_locked = True
+                                precision_cooldown = max(precision_cooldown, 3)
 
                     # Respaldo v1.15: oclusión parcial opaca dentro del cuadro (telón cerrándose, puerta,
                     # pilar, iris o wipe). Solo encadena desde ancla limpia (`>= 0.84` o `prev_occ_locked`)
@@ -3213,9 +3401,18 @@ def run_gn_homography(
                             adj_cc=adj_cc_o, use_color=allow_color, blur_sigma=blur_sigma,
                         )
                         if occ_H is not None and occ_cc > best_cc + 0.04:
-                            best_cc, H_sel, best_vis = occ_cc, occ_H, occ_vis
-                            partial_occ_frames += 1
-                            occ_locked = True
+                            # Anti-hijack Edge-ZNCC gate: partial-patch 2/3-DOF may only replace H_sel when
+                            # full-mask alignment genuinely degraded (true opaque occlusion, ez_sel < 0.42)
+                            allow_occ = True
+                            if H_sel is not None and best_cc >= 0.45:
+                                ez_sel = _eval_edge_zncc_w(hd_proc, ref_w, mk_w, H_sel, Sr, ez_cache)
+                                ez_occ = _eval_edge_zncc_w(hd_proc, ref_w, mk_w, occ_H, Sr, ez_cache)
+                                allow_occ = (ez_sel < 0.42) and (ez_occ >= ez_sel + 0.02)
+                            if allow_occ:
+                                best_cc, H_sel, best_vis = occ_cc, occ_H, occ_vis
+                                partial_occ_frames += 1
+                                occ_locked = True
+                                precision_cooldown = max(precision_cooldown, 3)
 
                     # Respaldo v1.14 B: salida parcial por borde de cuadro con visibilidad ultra-baja (<0.42 -> 0.0010)
                     if (
@@ -3320,6 +3517,8 @@ def run_gn_homography(
                     H_prev = H_sel.copy()
                     prev_lv_locked = lv_locked
                     prev_occ_locked = occ_locked
+                    prev_dh_locked = dh_locked
+                    precision_cooldown = max(0, precision_cooldown - 1)
                     if (not lv_locked) and (not dh_locked) and (not occ_locked) and best_vis >= 0.70:
                         good_ccs.append(float(best_cc))
                         if len(good_ccs) > 240:
@@ -3332,6 +3531,8 @@ def run_gn_homography(
                     H_prev2 = None
                     prev_lv_locked = False
                     prev_occ_locked = False
+                    prev_dh_locked = False
+                    precision_cooldown = max(precision_cooldown, 2)
 
                 if best_cc < cache_thr:
                     # Antes del primer bloqueo, mantener ventana rodante de los últimos 450 F
@@ -3608,9 +3809,17 @@ def run_gn_homography(
                     cur_best_o = max(cc if Hn is not None else -1.0, conf_list[idx])
                     req_gain_o = 0.04 if (nxt not in occ_ok and cur_best_o >= 0.84) else 0.01
                     if occ_H is not None and (nxt in occ_ok or occ_cc > cur_best_o + req_gain_o):
-                        cc, Hn, vv = occ_cc, occ_H, occ_vis
-                        partial_occ_frames += 1
-                        used_occ_b = True
+                        allow_occ_b = True
+                        H_ref_b = Hn if (Hn is not None and cc >= conf_list[idx]) else (Hs_list[idx] if conf_list[idx] >= 0.45 else None)
+                        if H_ref_b is not None and cur_best_o >= 0.45 and (nxt not in occ_ok):
+                            ec_b: dict = {}
+                            ez_cur_b = _eval_edge_zncc_w(hd_dec, ref_w, mk_w, H_ref_b, Sr, ec_b)
+                            ez_occ_b = _eval_edge_zncc_w(hd_dec, ref_w, mk_w, occ_H, Sr, ec_b)
+                            allow_occ_b = (ez_cur_b < 0.42) and (ez_occ_b >= ez_cur_b + 0.02)
+                        if allow_occ_b:
+                            cc, Hn, vv = occ_cc, occ_H, occ_vis
+                            partial_occ_frames += 1
+                            used_occ_b = True
 
                 # Respaldo v1.14 A (atrás): intro oscurecido con halo aditivo o humo denso (ej. NaughtyGirl f=136..195)
                 dh_trig_b = (
@@ -3647,9 +3856,17 @@ def run_gn_homography(
                     cur_best_b = max(cc if Hn is not None else -1.0, conf_list[idx])
                     req_gain_b = 0.04 if cur_best_b >= 0.74 else 0.01
                     if dh_H is not None and dh_cc >= 0.70 and dh_cc > cur_best_b + req_gain_b:
-                        cc, Hn, vv = dh_cc, dh_H, dh_vis
-                        dark_halo_frames += 1
-                        used_dh_b = True
+                        allow_dh_b = True
+                        H_ref_db = Hn if (Hn is not None and cc >= conf_list[idx]) else (Hs_list[idx] if conf_list[idx] >= 0.45 else None)
+                        if H_ref_db is not None and cur_best_b >= 0.45:
+                            ec_db: dict = {}
+                            ez_cur_db = _eval_edge_zncc_w(hd_dec, ref_w, mk_w, H_ref_db, Sr, ec_db)
+                            ez_dh_db = _eval_edge_zncc_w(hd_dec, ref_w, mk_w, dh_H, Sr, ec_db)
+                            allow_dh_b = (ez_dh_db >= ez_cur_db + 0.015) or (ez_cur_db < 0.35 and ez_dh_db >= ez_cur_db - 0.02)
+                        if allow_dh_b:
+                            cc, Hn, vv = dh_cc, dh_H, dh_vis
+                            dark_halo_frames += 1
+                            used_dh_b = True
 
                 # Respaldo v1.14 B (atrás): entrada parcial por borde ultra-baja visibilidad (ej. BoyWithLuv f=55..66)
                 raw_try = (cc / (vv / 0.55)) if (Hn is not None and 0.0010 <= vv < 0.55) else cc
@@ -3700,6 +3917,7 @@ def run_gn_homography(
         "y_rgb_margin": round(med_y_margin, 3),
         "spotlight_frames": int(spotlight_frames),
         "robust_frames": int(robust_frames),
+        "precision_frames": int(precision_frames),
         "dark_halo_frames": int(dark_halo_frames),
         "low_vis_frames": int(low_vis_frames),
         "partial_occ_frames": int(partial_occ_frames),
@@ -3722,6 +3940,7 @@ def run_gn_homography(
         recol_tag = " [recolored ref→Y]" if (allow_color and med_c < 0.95 and med_y_margin >= 0.08 and y_ratio >= 0.7) else ""
         spot_tag = f" | Per-coach spotlight: {spotlight_frames}" if spotlight_frames > 0 else ""
         rob_tag = f" | Robust IRLS: {robust_frames}" if robust_frames > 0 else ""
+        prec_tag = f" | Precision mode: {precision_frames}" if precision_frames > 0 else ""
         dh_tag = f" | Dark/halo: {dark_halo_frames}" if dark_halo_frames > 0 else ""
         lv_tag = f" | Ultra-low edge: {low_vis_frames}" if low_vis_frames > 0 else ""
         po_tag = f" | Partial occlusion: {partial_occ_frames}" if partial_occ_frames > 0 else ""
@@ -3734,7 +3953,7 @@ def run_gn_homography(
         skip_txt = f" ({', '.join(sift_extra)})" if sift_extra else ""
         log(
             f"Tracking completed in {dt_tot:.1f}s ({n_done / dt_tot:.1f} fps) | "
-            f"Median ZNCC {med_c:.4f} | Channels {ch_stat}{recol_tag}{spot_tag}{rob_tag}{dh_tag}{lv_tag}{po_tag}{ag_tag} | Global SIFT: {sift_calls}{skip_txt} | "
+            f"Median ZNCC {med_c:.4f} | Channels {ch_stat}{recol_tag}{spot_tag}{rob_tag}{prec_tag}{dh_tag}{lv_tag}{po_tag}{ag_tag} | Global SIFT: {sift_calls}{skip_txt} | "
             f"Backward recovered: {fixed_back} | Low-conf (<{show_thr:.2f}): {bad_c}"
         )
 

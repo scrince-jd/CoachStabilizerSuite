@@ -1,4 +1,4 @@
-# Coach Stabilizer Suite (`v1.18`)
+# Coach Stabilizer Suite (`v1.19`)
 
 A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **pixel-perfect 2D/3D/AI-Pose stabilization, tracking, and motion copying** of dancers (*coaches*) in **Just Dance / JD Next** editing workflows, with direct keyframe export for **Adobe After Effects** (English 8.0, Spanish 9.0, and language-independent `.jsx` ExtendScript) and video rendering via **FFmpeg / NVIDIA NVENC**.
 
@@ -8,6 +8,7 @@ A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **p
 
 - **Smart Auto-Stabilization (`stabilize_auto`):** automatically picks the simplest geometric model needed (`Pure 2D`, `Similarity`, `Affine`, or `Full 3D / Homography`) by validating real Edge-ZNCC gain on cached peak frames, with automatic camera-cut detection, adaptive confidence thresholding, and noise-calibrated smoothing.
 - **Automatic Visual Sync:** finds the exact frame offset between a finished HD video and its reference (no audio required), with `±1 F` fine-tuning and a live Magenta/Green overlay view.
+- **Automatic Precision Mode & Edge-ZNCC Verification (`v1.19`):** automatically detects abrupt zooms, jumps, color shifts, shadows, or confidence dips in real time and engages a multi-seed full-DOF precision pass in both `Y` and `RGB` arbitrated by full-mask Color-Gradient Edge-ZNCC (blocking `dark_halo` / `partial_occ` / IRLS hijacks and preserving sharp zoom knees during smoothing).
 - **Zero-Preset Full-Auto Workflow (`v1.18`):** drop **2 videos** (Target + Reference — packed thumbnail, RAW, black/chroma, or `.mov` alpha + static `.webm`) for pixel-perfect auto-calibrated 2D/3D, or drop **1 video** alone for automatic No-RAW (AI Pose + Glow + Native Alpha). One **Reset Auto** button restores full automatic defaults at any time.
 - **Automatic Reference Mask, Inverted Alpha & Live Preview (`v1.17`):** automatically detects packed `2/3+1/3`, native `.mov` alpha, chroma green/cyan, or black-background references (plus automatic **inverted-mask stabilization** when stabilizing an alpha `.mov` cutout onto a static full-scene `.webm`), reports NVIDIA NVENC vs. PyTorch CUDA status clearly, and supports switching all 6 preview modes and Reference Opacity **live during processing**.
 - **Robust Against Heavy VFX & Hard Transitions:**
@@ -135,7 +136,7 @@ CoachStabilizerSuite/
 
 ## Version History & Documentation
 
-- **Full Changelog (`v1.2` → `v1.18`):** see [`CHANGELOG.md`](CHANGELOG.md).
+- **Full Changelog (`v1.2` → `v1.19`):** see [`CHANGELOG.md`](CHANGELOG.md).
 - **Technical Documentation (`docs/`):**
   - [`docs/README.md`](docs/README.md) — Documentation index
   - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Module architecture and data flow
