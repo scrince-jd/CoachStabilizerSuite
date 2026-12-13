@@ -1,7 +1,7 @@
 import queue
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Optional, Tuple
 import cv2
 import numpy as np
@@ -32,11 +32,14 @@ from .video_io import (
     VideoExporter,
     composite_alpha_bgr,
     compute_edges,
+    detect_reference_mask_mode,
     exact_seek_capture,
     extract_rgb_and_mask,
     has_alpha_channel,
     is_packed_thumbnail,
+    looks_like_reference_video,
     probe_video,
+    scale_matrix_centered,
 )
 
 
@@ -46,7 +49,7 @@ class JobConfig:
     video_target: str = ""                # Video terminado (donde se mueve/escala el coach)
     video_ref: str = ""                   # Video RAW o Referencia / Thumbnail (vacío si mode == stabilize_2d_noraw)
     video_ext_mask: str = ""              # Máscara externa opcional
-    mask_mode: str = "auto_black"         # auto_black | packed_2_3 | chroma_green | chroma_cyan | external_alpha | mov_alpha
+    mask_mode: str = "auto"               # auto | auto_black | packed_2_3 | chroma_green | chroma_cyan | external_alpha | mov_alpha
     flip_ref_h: bool = False              # Voltear RAW/Ref horizontalmente (espejo)
     flip_ref_v: bool = False              # Voltear RAW/Ref verticalmente
     auto_sync: bool = False               # Detectar desfase automáticamente antes de rastrear
@@ -160,6 +163,84 @@ def apply_transform_2d_frame(frame: np.ndarray, px: float, py: float, scale_pct:
 
 # ------------------ Motores principales ------------------
 
+def _invert_track_result_to_target(
+    res: TrackResult,
+    orig_target: str,
+    orig_ref: str,
+    W_t: int,
+    H_t: int,
+    fps_t: float,
+    start_t_sec: float,
+    start_r_sec: float,
+) -> None:
+    """
+    Inverts a TrackResult tracked as `H: orig_ref (W_r x H_r) -> orig_target (W_r x H_r)`
+    into `H_inv: orig_target (W_t x H_t) -> orig_ref (W_t x H_t)` so keyframes/warps stabilize
+    a cutout/alpha target (e.g. COACH_ALPHA.mov) onto a static full-scene reference (.webm).
+    """
+    W_r, Hh_r = int(res.width), int(res.height)
+    n = res.num_frames
+    if res.kind == "transform_2d":
+        arr = np.asarray(res.raw_data, dtype=np.float64)
+        out = np.zeros_like(arr)
+        sx_res = W_t / float(max(W_r, 1))
+        sy_res = H_t / float(max(Hh_r, 1))
+        for i in range(n):
+            px_r, py_r, sc_pct = float(arr[i, 0]), float(arr[i, 1]), float(arr[i, 2])
+            s = max(0.05, sc_pct / 100.0)
+            s_inv = 1.0 / s
+            px_inv_r = W_r * 0.5 + s_inv * (W_r * 0.5 - px_r)
+            py_inv_r = Hh_r * 0.5 + s_inv * (Hh_r * 0.5 - py_r)
+            out[i] = (px_inv_r * sx_res, py_inv_r * sy_res, 100.0 * s_inv)
+        res.raw_data = out.copy()
+        res.data = out.copy()
+        if res.pivots is not None and len(res.pivots) == n:
+            piv_out = np.empty((n, 2), dtype=np.float64)
+            for i in range(n):
+                s = max(0.05, float(arr[i, 2]) / 100.0)
+                s_inv = 1.0 / s
+                px_r, py_r = float(arr[i, 0]), float(arr[i, 1])
+                piv_out[i, 0] = (W_r * 0.5 + s_inv * (float(res.pivots[i, 0]) - px_r)) * sx_res
+                piv_out[i, 1] = (Hh_r * 0.5 + s_inv * (float(res.pivots[i, 1]) - py_r)) * sy_res
+            res.pivots = piv_out
+    else:
+        arr = np.asarray(res.raw_data, dtype=np.float64)
+        S_t2r = scale_matrix_centered(W_t, H_t, W_r, Hh_r)
+        S_r2t = np.linalg.inv(S_t2r)
+        src_c = np.float32([[0, 0], [W_t, 0], [0, H_t], [W_t, H_t]]).reshape(-1, 1, 2)
+        out = np.zeros((n, 4, 2), dtype=np.float64)
+        piv_out = np.full((n, 2), [W_t * 0.5, H_t * 0.5], dtype=np.float64)
+        has_piv = res.pivots is not None and len(res.pivots) == n
+        for i in range(n):
+            Hm_r = corners_to_homography(arr[i], W_r, Hh_r)
+            try:
+                H_inv_r = np.linalg.inv(Hm_r)
+                H_inv_r /= float(H_inv_r[2, 2])
+                H_out = S_r2t @ H_inv_r @ S_t2r
+                H_out /= float(H_out[2, 2])
+                out[i] = cv2.perspectiveTransform(src_c, H_out).reshape(4, 2)
+                if has_piv:
+                    pv = S_r2t @ (H_inv_r @ np.array([float(res.pivots[i, 0]), float(res.pivots[i, 1]), 1.0], dtype=np.float64))
+                    if abs(pv[2]) > 1e-9:
+                        piv_out[i, 0] = float(np.clip(pv[0] / pv[2], -0.5 * W_t, 1.5 * W_t))
+                        piv_out[i, 1] = float(np.clip(pv[1] / pv[2], -0.5 * H_t, 1.5 * H_t))
+            except np.linalg.LinAlgError:
+                out[i] = src_c.reshape(4, 2)
+        res.raw_data = out.copy()
+        res.data = out.copy()
+        if has_piv:
+            res.pivots = piv_out
+
+    res.width = W_t
+    res.height = H_t
+    res.fps = fps_t
+    res.video_target_path = orig_target
+    res.video_ref_path = orig_ref
+    res.start_target_sec = start_t_sec
+    res.start_ref_sec = start_r_sec
+    res.start_frame_ae = int(round(start_t_sec * fps_t))
+
+
 def run_job(
     cfg: JobConfig,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
@@ -167,16 +248,55 @@ def run_job(
     log_cb: Optional[Callable[[str], None]] = None,
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> TrackResult:
-    # Autodetección de máscara empaquetada 2/3+1/3 si se dejó en auto_black con un thumbnail
+    # Detect inverted-mask stabilization: target is a cutout/alpha video (e.g. COACH_ALPHA.mov)
+    # while reference is a full-scene static video (.webm without mask). Track via target's mask
+    # and invert the resulting transform back onto the target video.
+    orig_target = cfg.video_target
+    orig_ref = cfg.video_ref
+    inverted_mask_track = False
+    meta_orig_target = None
     if (
-        cfg.mode != "stabilize_2d_noraw"
-        and cfg.mask_mode == "auto_black"
+        cfg.mode in ("stabilize_auto", "stabilize_3d", "stabilize_affine", "stabilize_2d_ref")
+        and cfg.video_target
         and cfg.video_ref
-        and is_packed_thumbnail(cfg.video_ref)
+        and cfg.mask_mode in ("auto", "auto_black", "packed_2_3", "mov_alpha")
+        and (not looks_like_reference_video(cfg.video_ref))
+        and looks_like_reference_video(cfg.video_target)
     ):
-        cfg.mask_mode = "packed_2_3"
+        det_t_m, det_t_desc = detect_reference_mask_mode(cfg.video_target)
+        meta_orig_target = probe_video(cfg.video_target)
+        inverted_mask_track = True
+        cfg = replace(
+            cfg,
+            video_target=orig_ref,
+            video_ref=orig_target,
+            mask_mode=det_t_m,
+            fine_res=min(cfg.fine_res, 640.0 / float(max(meta_orig_target.width, 1))),
+            start_target_sec=cfg.start_ref_sec,
+            start_ref_sec=cfg.start_target_sec,
+        )
         if log_cb:
-            log_cb("Packed 2/3 RGB + 1/3 Alpha mask automatically detected.")
+            log_cb(
+                f"Inverted mask stabilization detected: target has {det_t_desc} ({det_t_m}) "
+                f"while reference is a full scene — tracking via target mask and inverting transform."
+            )
+
+    # Automatic reference mask resolution (handles packed 2/3, native alpha, chroma, black bg)
+    if (not inverted_mask_track) and cfg.mode != "stabilize_2d_noraw" and cfg.video_ref:
+        if cfg.mask_mode == "auto":
+            det_m, det_desc = detect_reference_mask_mode(cfg.video_ref)
+            cfg.mask_mode = det_m
+            if log_cb:
+                log_cb(f"Reference mask auto-detected: {det_desc} ({det_m}).")
+        elif cfg.mask_mode == "packed_2_3" and not is_packed_thumbnail(cfg.video_ref):
+            det_m, det_desc = detect_reference_mask_mode(cfg.video_ref)
+            cfg.mask_mode = det_m
+            if log_cb:
+                log_cb(f"Reference is not packed 2/3+1/3 — auto-switched mask to {det_desc} ({det_m}).")
+        elif cfg.mask_mode == "auto_black" and is_packed_thumbnail(cfg.video_ref):
+            cfg.mask_mode = "packed_2_3"
+            if log_cb:
+                log_cb("Packed 2/3 RGB + 1/3 Alpha mask automatically detected.")
 
     sync_score = 0
     if cfg.auto_sync and cfg.mode != "stabilize_2d_noraw" and cfg.frame_start == 0:
@@ -284,6 +404,19 @@ def run_job(
         res = _run_2d_no_raw_pose(cfg, progress_cb, preview_cb, log_cb, stop_check)
     else:
         raise ValueError(f"Unknown mode: {cfg.mode}")
+
+    if inverted_mask_track and meta_orig_target is not None:
+        _invert_track_result_to_target(
+            res,
+            orig_target=orig_target,
+            orig_ref=orig_ref,
+            W_t=meta_orig_target.width,
+            H_t=meta_orig_target.height,
+            fps_t=meta_orig_target.fps,
+            start_t_sec=cfg.start_ref_sec,
+            start_r_sec=cfg.start_target_sec,
+        )
+        res.auto_info["inverted_mask_track"] = True
 
     res.sync_score = sync_score
 
@@ -514,12 +647,30 @@ def _run_2d_with_reference(cfg: JobConfig, progress_cb, preview_cb, log_cb, stop
 
             frame_i += 1
             if preview_cb and (frame_i == 1 or frame_i % 5 == 0):
+                pw, ph = 640, max(180, int(round(640 * H_fin / max(W_fin, 1))))
+                raw_t_s = cv2.resize(frame_fin, (pw, ph), interpolation=cv2.INTER_AREA)
                 if cfg.mode == "copy_2d":
                     warped_raw = apply_transform_2d_frame(rgb_ref, out_px, out_py, out_scale_pct)
-                    vis = cv2.absdiff(frame_fin, warped_raw)
+                    warped_mk = apply_transform_2d_frame(cv2.cvtColor(mask_ref, cv2.COLOR_GRAY2BGR), out_px, out_py, out_scale_pct)[:, :, 0]
+                    payload = {
+                        "estab": raw_t_s,
+                        "raw_t": raw_t_s,
+                        "ref": cv2.resize(warped_raw, (pw, ph), interpolation=cv2.INTER_AREA),
+                        "mask": cv2.resize(warped_mk, (pw, ph), interpolation=cv2.INTER_NEAREST),
+                        "raw_ref": cv2.resize(rgb_ref, (pw, ph), interpolation=cv2.INTER_AREA),
+                        "raw_mask": cv2.resize(mask_ref, (pw, ph), interpolation=cv2.INTER_NEAREST),
+                        "is_copy": True,
+                    }
                 else:
-                    vis = apply_transform_2d_frame(frame_fin, out_px, out_py, out_scale_pct)
-                preview_cb(vis, frame_i - 1, conf)
+                    vis_st = apply_transform_2d_frame(frame_fin, out_px, out_py, out_scale_pct)
+                    payload = {
+                        "estab": cv2.resize(vis_st, (pw, ph), interpolation=cv2.INTER_AREA),
+                        "raw_t": raw_t_s,
+                        "ref": cv2.resize(rgb_ref, (pw, ph), interpolation=cv2.INTER_AREA),
+                        "mask": cv2.resize(mask_ref, (pw, ph), interpolation=cv2.INTER_NEAREST),
+                        "is_copy": False,
+                    }
+                preview_cb(payload, frame_i - 1, conf)
 
             if progress_cb and (frame_i % 10 == 0 or frame_i == total):
                 dt = max(time.time() - t0, 1e-6)
@@ -1011,7 +1162,7 @@ def render_result_video(
     result: TrackResult,
     out_path: str,
     render_mode: str = "stabilized",      # stabilized | raw_over_target | diff
-    mask_mode: str = "auto_black",
+    mask_mode: str = "auto",
     use_nvenc: bool = True,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
     stop_check: Optional[Callable[[], bool]] = None,
@@ -1025,6 +1176,9 @@ def render_result_video(
         raise RuntimeError("No keyframes to render.")
 
     need_ref = bool(render_mode in ("raw_over_target", "diff") and result.video_ref_path)
+    if need_ref and (mask_mode == "auto" or (mask_mode == "packed_2_3" and not is_packed_thumbnail(result.video_ref_path))):
+        mask_mode, _ = detect_reference_mask_mode(result.video_ref_path)
+
     exporter = VideoExporter(out_path, result.width, result.height, result.fps, use_nvenc=use_nvenc)
     frame_q: "queue.Queue" = queue.Queue(maxsize=10)
     rd_stop = threading.Event()
@@ -1033,8 +1187,8 @@ def render_result_video(
     meta_t = probe_video(result.video_target_path)
     fps_t = float(meta_t.fps or result.fps)
     resample_t = abs(fps_t - float(result.fps)) > 0.05
-    alpha_t = (not need_ref) and (
-        mask_mode == "mov_alpha" or has_alpha_channel(result.video_target_path)
+    alpha_t = has_alpha_channel(result.video_target_path) or (
+        (not need_ref) and mask_mode == "mov_alpha"
     )
 
     def _rd():

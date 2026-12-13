@@ -7,7 +7,7 @@ def _run_cli(args) -> int:
     from core.ae_export import save_ae_jsx, save_ae_txt
     from core.engines import JobConfig, render_result_video, run_job
     from core.hardware import detect_hardware
-    from core.video_io import is_packed_thumbnail, probe_video
+    from core.video_io import probe_video
 
     hw = detect_hardware()
     print(f"Hardware: {hw.summary()}", flush=True)
@@ -22,8 +22,6 @@ def _run_cli(args) -> int:
         return 1
 
     mask_mode = args.mask
-    if mask_mode == "auto":
-        mask_mode = "packed_2_3" if (ref and is_packed_thumbnail(ref)) else "auto_black"
 
     meta_t = probe_video(target)
     auto_sync = (args.offset_frames is None) and (args.mode != "stabilize_2d_noraw") and (not args.no_auto_sync)
@@ -110,7 +108,7 @@ def _run_cli(args) -> int:
 def main():
     if len(sys.argv) > 1:
         p = argparse.ArgumentParser(
-            description="Coach Stabilizer Suite v1.16 (launches the GUI when run without arguments)."
+            description="Coach Stabilizer Suite v1.17 (launches the GUI when run without arguments)."
         )
         p.add_argument("--target", required=True, help="Finished HD target video (.webm / .mp4 / .mov)")
         p.add_argument("--ref", default="", help="Packed thumbnail or RAW reference video")

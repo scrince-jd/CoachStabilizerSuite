@@ -10,6 +10,7 @@ import numpy as np
 
 
 MASK_MODES = {
+    "auto": "Auto-detect (Recommended)",
     "auto_black": "Auto (Black background)",
     "packed_2_3": "Packed WebM (2/3 RGB + 1/3 Alpha)",
     "chroma_green": "Green chroma key",
@@ -64,6 +65,7 @@ def scale_matrix_centered(src_w: int, src_h: int, dst_w: int, dst_h: int) -> np.
 
 _PROBE_CACHE = {}
 _ALPHA_CACHE = {}
+_MASK_DETECT_CACHE = {}
 
 _ALPHA_PIX_FMTS = (
     "rgba", "bgra", "argb", "abgr",
@@ -107,6 +109,94 @@ def has_alpha_channel(path: str) -> bool:
             _ALPHA_CACHE.clear()
         _ALPHA_CACHE[ck] = res
     return res
+
+
+def detect_reference_mask_mode(path: str, meta: Optional[VideoMeta] = None) -> Tuple[str, str]:
+    """
+    Auto-detects the reference video mask format:
+      1. `packed_2_3` (e.g. 640x540 2/3 RGB + 1/3 Alpha thumbnail)
+      2. `mov_alpha` (native alpha stream via ffprobe, e.g. ProRes 4444 / VP9 yuva)
+      3. `chroma_green` / `chroma_cyan` / `auto_black` by inspecting uniform border strips
+         across up to 3 sampled frames.
+    Returns `(mask_mode, human_description)`.
+    """
+    if not path or not os.path.exists(path):
+        return "auto_black", "Black background"
+    norm = os.path.abspath(path)
+    try:
+        st = os.stat(norm)
+        ck = (norm, st.st_mtime_ns, st.st_size)
+    except OSError:
+        ck = None
+    if ck is not None and ck in _MASK_DETECT_CACHE:
+        return _MASK_DETECT_CACHE[ck]
+
+    if meta is None:
+        try:
+            meta = probe_video(norm)
+        except Exception:
+            meta = None
+
+    if is_packed_thumbnail(norm, meta):
+        out = ("packed_2_3", "Packed WebM (2/3 RGB + 1/3 Alpha)")
+    elif has_alpha_channel(norm):
+        out = ("mov_alpha", "Native alpha channel")
+    else:
+        out = ("auto_black", "Black background")
+        cap = cv2.VideoCapture(norm)
+        if cap.isOpened():
+            try:
+                fc = meta.frame_count if (meta is not None and meta.frame_count > 0) else 0
+                cands = [int(fc * 0.20), int(fc * 0.45), int(fc * 0.70)] if fc >= 30 else [0]
+                border_bgr = []
+                for fi in cands:
+                    if fi > 0:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, fi)
+                    ok, fr = cap.read()
+                    if not ok or fr is None or fr.ndim != 3:
+                        continue
+                    h, w = fr.shape[:2]
+                    bh = max(4, h // 24)
+                    bw = max(4, w // 24)
+                    top_strip = fr[:bh, ::2].reshape(-1, 3)
+                    left_strip = fr[bh : int(h * 0.75) : 2, :bw].reshape(-1, 3)
+                    right_strip = fr[bh : int(h * 0.75) : 2, w - bw :].reshape(-1, 3)
+                    border_bgr.append(np.vstack([top_strip, left_strip, right_strip]))
+                    if len(border_bgr) >= 2:
+                        break
+                if border_bgr:
+                    pts = np.vstack(border_bgr)
+                    hsv = cv2.cvtColor(pts.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
+                    max_c = np.max(pts, axis=1)
+                    frac_black = float(np.mean(max_c <= 24))
+                    frac_green = float(np.mean((hsv[:, 0] >= 35) & (hsv[:, 0] <= 86) & (hsv[:, 1] >= 80) & (hsv[:, 2] >= 40)))
+                    frac_cyan = float(np.mean((hsv[:, 0] >= 80) & (hsv[:, 0] <= 108) & (hsv[:, 1] >= 80) & (hsv[:, 2] >= 50) & (pts[:, 0] >= 100) & (pts[:, 1] >= 100) & (pts[:, 2] <= 80)))
+                    if frac_green >= 0.72:
+                        out = ("chroma_green", "Green chroma key")
+                    elif frac_cyan >= 0.72:
+                        out = ("chroma_cyan", "Cyan chroma key")
+                    elif frac_black >= 0.72:
+                        out = ("auto_black", "Black background")
+                    else:
+                        out = ("auto_black", "Full frame / non-packed")
+            finally:
+                cap.release()
+
+    if ck is not None:
+        if len(_MASK_DETECT_CACHE) > 64:
+            _MASK_DETECT_CACHE.clear()
+        _MASK_DETECT_CACHE[ck] = out
+    return out
+
+
+def looks_like_reference_video(path: str, meta: Optional[VideoMeta] = None) -> bool:
+    """Returns True if the video looks like a cutout/reference (packed 2/3, native alpha, chroma, or uniform black bg)."""
+    if not path or not os.path.exists(path):
+        return False
+    mode, desc = detect_reference_mask_mode(path, meta)
+    if mode in ("packed_2_3", "mov_alpha", "chroma_green", "chroma_cyan"):
+        return True
+    return desc == "Black background"
 
 
 def composite_alpha_bgr(
@@ -423,6 +513,7 @@ def extract_rgb_and_mask(
             a = alpha_channel
             if (a.shape[1], a.shape[0]) != (rgb.shape[1], rgb.shape[0]):
                 a = cv2.resize(a, (rgb.shape[1], rgb.shape[0]), interpolation=cv2.INTER_LINEAR)
+            rgb = composite_alpha_bgr(rgb, a, (0, 0, 0))
             _, mask = cv2.threshold(a, 127, 255, cv2.THRESH_BINARY)
         elif mask_mode == "external_alpha" and external_mask_frame is not None:
             g = cv2.cvtColor(external_mask_frame, cv2.COLOR_BGR2GRAY)

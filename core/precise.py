@@ -1602,6 +1602,8 @@ def _try_partial_occ_hd(
     Evalúa luminancia Y (clave bajo tintes teatrales/cian como AlwaysLookOn) y RGB si `use_color`.
     Exige `med_lc >= 0.72`, `std_hd >= 6.0`, `occ_frac >= 0.02`, `wcc >= thr` y paso suave vs `H_seed_hd`.
     """
+    if float(adj_cc) < 0.78:
+        return -1.0, None, 0.0
     H_r0 = Sr @ H_seed_hd
     if abs(H_r0[2, 2]) < 1e-9 or not np.all(np.isfinite(H_r0)):
         return -1.0, None, 0.0
@@ -2360,7 +2362,10 @@ def refine_sequence_with_motion(
         try:
             if cfg.mask_mode == "mov_alpha":
                 try:
-                    alpha_rd = FFmpegAlphaReader(cfg.video_ref, meta_ref.width, meta_ref.height, start_sec=base_ref / fps_ref)
+                    alpha_rd = FFmpegAlphaReader(
+                        cfg.video_ref, meta_ref.width, meta_ref.height,
+                        start_sec=base_ref / fps_ref, out_size=(work_rw, work_rh), threads=4,
+                    )
                 except Exception:
                     alpha_rd = None
             exact_seek_capture(cap_f, base_fin)
@@ -2444,6 +2449,14 @@ def refine_sequence_with_motion(
                     inl_conf = wcc * min(1.0, 0.30 + 0.85 * inl)
                     cc, Hf, vis = max(cc, inl_conf), H_rob, vis_rob
         return cc, Hf, vis
+
+    hv_ref_s = confs_old[(confs_old >= 0.45) & (vis_old >= 0.65)]
+    med_ref_s = float(np.median(hv_ref_s)) if len(hv_ref_s) >= 8 else 0.94
+    dh_cap_s = (float(np.percentile(hv_ref_s, 75)) - 0.12) if len(hv_ref_s) >= 8 else float(auto_thr) + 0.01
+    if med_ref_s >= 0.78:
+        dh_trig_s = min(0.86, max(0.78, float(auto_thr) + 0.01, dh_cap_s))
+    else:
+        dh_trig_s = min(float(auto_thr) + 0.01, max(0.35, med_ref_s - 0.10))
 
     updated = 0
     rob_y_streak = 0
@@ -2543,9 +2556,6 @@ def refine_sequence_with_motion(
                         rgb_streak = 0
 
             used_dh = False
-            hv_ref_s = confs_old[(confs_old >= 0.45) & (vis_old >= 0.65)]
-            dh_cap_s = (float(np.percentile(hv_ref_s, 75)) - 0.12) if len(hv_ref_s) >= 8 else float(auto_thr) + 0.01
-            dh_trig_s = min(0.86, max(0.78, float(auto_thr) + 0.01, dh_cap_s))
             if allow_color and (Hf is None or cc < dh_trig_s) and motion in ("pos_scale", "similarity"):
                 H_sd_hd = Sr_inv @ H_r0
                 H_sd_hd /= float(H_sd_hd[2, 2])
@@ -2565,12 +2575,12 @@ def refine_sequence_with_motion(
                     Hf /= float(Hf[2, 2])
                     used_dh = True
 
-            if (not used_dh) and (Hf is None or cc < dh_trig_s) and motion in ("pos_scale", "similarity", "affine"):
+            if (not used_dh) and med_ref_s >= 0.78 and (Hf is None or cc < dh_trig_s) and motion in ("pos_scale", "similarity", "affine"):
                 H_sd_o = Sr_inv @ H_r0
                 H_sd_o /= float(H_sd_o[2, 2])
                 occ_cc, occ_H, occ_vis = _try_partial_occ_hd(
                     hd_proc, ref_w, mk_w, H_sd_o, Sr, Sr_inv, W, Hh,
-                    adj_cc=float(np.median(hv_ref_s)) if len(hv_ref_s) >= 8 else 0.94,
+                    adj_cc=med_ref_s,
                     use_color=allow_color, blur_sigma=blur_sigma,
                 )
                 req_go = 0.04 if (Hf is not None and cc >= 0.80) else 0.02
@@ -2716,7 +2726,10 @@ def run_gn_homography(
         try:
             if cfg.mask_mode == "mov_alpha":
                 try:
-                    alpha_rd = FFmpegAlphaReader(cfg.video_ref, meta_ref.width, meta_ref.height, start_sec=base_ref / fps_ref)
+                    alpha_rd = FFmpegAlphaReader(
+                        cfg.video_ref, meta_ref.width, meta_ref.height,
+                        start_sec=base_ref / fps_ref, out_size=(work_rw, work_rh), threads=4,
+                    )
                 except Exception as e:
                     log(f"FFmpeg alpha warning: {e}.")
 
@@ -3157,6 +3170,8 @@ def run_gn_homography(
                     # Respaldo v1.14 A: coach oscurecido con halo aditivo saturado / humo (coste cero en frames limpios)
                     if (
                         allow_color
+                        and len(good_ccs) >= 15
+                        and run_med_cc >= 0.78
                         and (not prev_lv_locked)
                         and (H_sel is None or best_cc < min(0.76, sift_thr))
                         and sift_fail_streak < 4
@@ -3181,6 +3196,8 @@ def run_gn_homography(
                     if (
                         (not dh_locked)
                         and (not prev_lv_locked)
+                        and len(good_ccs) >= 15
+                        and run_med_cc >= 0.78
                         and (H_sel is None or best_cc < min(0.84, sift_thr))
                         and sift_fail_streak < 4
                         and len(vis_list) >= 1
@@ -3355,8 +3372,18 @@ def run_gn_homography(
             done_i = len(Hs_list)
             if preview_cb and (done_i == 1 or done_i % 8 == 0):
                 estab_w = cv2.warpPerspective(fr_fin, Sr @ H_sel, (work_rw, work_rh), flags=cv2.INTER_LINEAR)
-                mix = cv2.addWeighted(estab_w, 0.65, ref_w, 0.35, 0)
-                preview_cb(mix, done_i - 1, conf_list[-1])
+                raw_t_w = cv2.resize(fr_fin, (work_rw, work_rh), interpolation=cv2.INTER_AREA)
+                preview_cb(
+                    {
+                        "estab": estab_w,
+                        "raw_t": raw_t_w,
+                        "ref": ref_w.copy(),
+                        "mask": mk_w.copy(),
+                        "is_copy": False,
+                    },
+                    done_i - 1,
+                    conf_list[-1],
+                )
 
             if progress_cb and (done_i % 15 == 0 or done_i == total):
                 dt = max(time.perf_counter() - t0, 1e-6)
@@ -3586,8 +3613,11 @@ def run_gn_homography(
                         used_occ_b = True
 
                 # Respaldo v1.14 A (atrás): intro oscurecido con halo aditivo o humo denso (ej. NaughtyGirl f=136..195)
-                dh_trig_b = max(0.72, min(0.86, float(np.percentile(hv_back, 75)) - 0.12 if len(hv_back) >= 8 else back_seed_thr + 0.02))
-                if allow_color and (not used_occ_b) and (nxt not in low_vis_ok) and vis_list[nxt] >= 0.70 and (Hn is None or cc < dh_trig_b):
+                dh_trig_b = (
+                    max(0.72, min(0.86, float(np.percentile(hv_back, 75)) - 0.12 if len(hv_back) >= 8 else back_seed_thr + 0.02))
+                    if med_all >= 0.78 else min(back_seed_thr + 0.02, max(0.35, med_all - 0.10))
+                )
+                if allow_color and med_all >= 0.78 and (not used_occ_b) and (nxt not in low_vis_ok) and vis_list[nxt] >= 0.70 and (Hn is None or cc < dh_trig_b):
                     # Semilla suavizada (tendencia mediana en hasta 5F): evita que un rebote de 1 frame
                     # por humo invierta la pendiente de escala al encadenar hacia atrás.
                     H_dh_seed = H_seed

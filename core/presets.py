@@ -6,7 +6,7 @@ from typing import Dict, Any
 DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
     "Just Dance: Auto — Thumbnail (Full Calibration)": {
         "mode": "stabilize_auto",
-        "mask_mode": "packed_2_3",
+        "mask_mode": "auto",
         "auto_sync": True,
         "fine_res": 0.50,
         "conf_threshold": 0.45,
@@ -22,7 +22,7 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
     },
     "Just Dance: Stabilize 3D with Thumbnail (Force Corner Pin)": {
         "mode": "stabilize_3d",
-        "mask_mode": "packed_2_3",
+        "mask_mode": "auto",
         "auto_sync": True,
         "fine_res": 0.50,
         "conf_threshold": 0.45,
@@ -38,7 +38,7 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
     },
     "Just Dance: Stabilize 2D with Thumbnail (Position + Scale Only)": {
         "mode": "stabilize_2d_ref",
-        "mask_mode": "packed_2_3",
+        "mask_mode": "auto",
         "auto_sync": True,
         "fine_res": 0.50,
         "conf_threshold": 0.45,
@@ -54,7 +54,7 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
     },
     "Just Dance: Stabilize Affine with Thumbnail (No 3D Perspective)": {
         "mode": "stabilize_affine",
-        "mask_mode": "packed_2_3",
+        "mask_mode": "auto",
         "auto_sync": True,
         "fine_res": 0.50,
         "conf_threshold": 0.45,
@@ -110,7 +110,7 @@ DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
     },
     "Just Dance: Harsh Shadows (CLAHE)": {
         "mode": "stabilize_3d",
-        "mask_mode": "packed_2_3",
+        "mask_mode": "auto",
         "auto_sync": True,
         "fine_res": 0.50,
         "conf_threshold": 0.40,

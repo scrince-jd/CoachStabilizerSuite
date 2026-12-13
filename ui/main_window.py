@@ -60,8 +60,10 @@ from core.video_io import (
     MASK_MODES,
     VideoMeta,
     clear_frame_cache,
+    detect_reference_mask_mode,
     extract_rgb_and_mask,
     is_packed_thumbnail,
+    looks_like_reference_video,
     probe_video,
     read_frame_at,
 )
@@ -97,7 +99,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app_dir: str):
         super().__init__()
         self.app_dir = app_dir
-        self.setWindowTitle("Coach Stabilizer Suite v1.16 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
+        self.setWindowTitle("Coach Stabilizer Suite v1.17 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
         self.resize(1420, 860)
         self.setStyleSheet(DARK_QSS)
         self.setAcceptDrops(True)
@@ -115,6 +117,9 @@ class MainWindow(QMainWindow):
         self._sel_in: int = -1
         self._sel_out: int = -1
         self._updating_sync_programmatically: bool = False
+        self._detected_ref_mask: str = "auto_black"
+        self._detected_ref_mask_desc: str = ""
+        self._last_live_preview: Optional[tuple] = None
 
         self.play_timer = QTimer(self)
         self.play_timer.timeout.connect(self._on_play_tick)
@@ -145,12 +150,25 @@ class MainWindow(QMainWindow):
         ]
         if not paths:
             return
-        for p in paths[:2]:
-            name_low = os.path.basename(p).lower()
-            looks_ref = is_packed_thumbnail(p) or ("thumb" in name_low) or ("raw" in name_low)
+        if len(paths) >= 2:
+            p0, p1 = paths[0], paths[1]
+            def _is_ref_hint(path: str) -> bool:
+                nl = os.path.basename(path).lower()
+                return ("thumb" in nl) or ("raw" in nl) or looks_like_reference_video(path)
+            r0, r1 = _is_ref_hint(p0), _is_ref_hint(p1)
+            if r0 and not r1:
+                self._load_target_path(p1)
+                self._load_ref_path(p0)
+            else:
+                self._load_target_path(p0)
+                self._load_ref_path(p1)
+        else:
+            p = paths[0]
+            nl = os.path.basename(p).lower()
+            looks_ref = ("thumb" in nl) or ("raw" in nl) or looks_like_reference_video(p)
             if looks_ref:
                 self._load_ref_path(p)
-            elif not self.ed_target.text().strip() or len(paths) >= 2:
+            elif not self.ed_target.text().strip():
                 self._load_target_path(p)
             else:
                 self._load_ref_path(p)
@@ -373,8 +391,8 @@ class MainWindow(QMainWindow):
         self.cmb_mask.setMinimumContentsLength(18)
         for k, label in MASK_MODES.items():
             self.cmb_mask.addItem(label, k)
-        self.cmb_mask.setCurrentIndex(self.cmb_mask.findData("packed_2_3"))
-        self.cmb_mask.currentIndexChanged.connect(lambda _: self._refresh_preview_current_frame())
+        self.cmb_mask.setCurrentIndex(self.cmb_mask.findData("auto"))
+        self.cmb_mask.currentIndexChanged.connect(self._on_mask_mode_changed)
         f_adv.addRow("Mask type:", self.cmb_mask)
 
         self.ed_ext_mask = QLineEdit()
@@ -486,8 +504,26 @@ class MainWindow(QMainWindow):
         self.chk_clahe.stateChanged.connect(lambda _: self._refresh_preview_current_frame())
         f_adv.addRow("", self.chk_clahe)
 
-        self.chk_gpu = QCheckBox("Accelerate with NVIDIA GPU (CUDA)")
+        if self.hw.cuda_available:
+            gpu_lbl = f"Accelerate 2D/AI with NVIDIA CUDA ({self.hw.gpu_name})"
+            gpu_tip = "Uses PyTorch CUDA for Copy 2D template matching and No-RAW AI Pose (GN-IC reference tracking always uses fast multi-core CPU SIMD)."
+        elif self.hw.gpu_name and self.hw.nvenc_available:
+            gpu_lbl = "PyTorch CUDA unavailable (NVENC active on GPU)"
+            gpu_tip = (
+                f"{self.hw.gpu_name} is already active via FFmpeg NVENC for MP4 rendering. "
+                f"Reference tracking (GN-IC) runs on optimized multi-core CPU ({self.hw.cpu_cores} threads). "
+                "PyTorch CUDA is optional (only for Copy 2D & No-RAW AI Pose)."
+            )
+        elif self.hw.gpu_name:
+            gpu_lbl = f"PyTorch CUDA unavailable ({self.hw.gpu_name} — CPU PyTorch)"
+            gpu_tip = "Install a CUDA-enabled PyTorch wheel to accelerate Copy 2D and No-RAW AI Pose."
+        else:
+            gpu_lbl = "NVIDIA GPU (CUDA) not detected"
+            gpu_tip = "No CUDA-capable NVIDIA GPU was detected."
+        self.chk_gpu = QCheckBox(gpu_lbl)
         self.chk_gpu.setChecked(self.hw.cuda_available)
+        self.chk_gpu.setEnabled(self.hw.cuda_available)
+        self.chk_gpu.setToolTip(gpu_tip)
         f_adv.addRow("", self.chk_gpu)
 
         row_rng = QHBoxLayout()
@@ -694,6 +730,10 @@ class MainWindow(QMainWindow):
         r_o1.addWidget(self.cmb_ae_lang, stretch=1)
         self.chk_nvenc = QCheckBox("NVENC")
         self.chk_nvenc.setChecked(self.hw.nvenc_available)
+        if self.hw.nvenc_available:
+            self.chk_nvenc.setToolTip(f"Hardware H.264 GPU encoding active ({self.hw.gpu_name or 'NVIDIA'} via FFmpeg h264_nvenc).")
+        else:
+            self.chk_nvenc.setToolTip("FFmpeg h264_nvenc not detected; will render using CPU libx264.")
         r_o1.addWidget(self.chk_nvenc)
         out_lay.addLayout(r_o1)
 
@@ -904,6 +944,16 @@ class MainWindow(QMainWindow):
         if p:
             self._load_ref_path(p)
 
+    def _effective_mask_mode(self) -> str:
+        sel = self.cmb_mask.currentData()
+        if sel == "auto":
+            return self._detected_ref_mask or "auto_black"
+        return sel
+
+    def _on_mask_mode_changed(self):
+        self._update_auto_info()
+        self._refresh_preview_current_frame()
+
     def _load_ref_path(self, p: str):
         self.ed_ref.setText(p)
         try:
@@ -913,15 +963,23 @@ class MainWindow(QMainWindow):
                 f"Reference loaded: {os.path.basename(p)} "
                 f"({self.meta_ref.width}x{self.meta_ref.height} @ {self.meta_ref.fps:.2f} fps, {self.meta_ref.frame_count} frames)"
             )
-            if is_packed_thumbnail(p, self.meta_ref):
-                idx_m = self.cmb_mask.findData("packed_2_3")
-                if idx_m >= 0:
-                    self.cmb_mask.setCurrentIndex(idx_m)
+            det_mode, det_desc = detect_reference_mask_mode(p, self.meta_ref)
+            self._detected_ref_mask = det_mode
+            self._detected_ref_mask_desc = det_desc
+            cur_sel = self.cmb_mask.currentData()
+            # Reset stale manual packed_2_3 / mismatched mask back to auto when loading a new reference
+            if cur_sel != "external_alpha" and cur_sel != "auto" and cur_sel != det_mode:
+                idx_a = self.cmb_mask.findData("auto")
+                if idx_a >= 0:
+                    self.cmb_mask.blockSignals(True)
+                    self.cmb_mask.setCurrentIndex(idx_a)
+                    self.cmb_mask.blockSignals(False)
+            if det_mode == "packed_2_3":
                 if self.cmb_mode.currentData() not in ("stabilize_auto", "stabilize_3d", "stabilize_affine", "stabilize_2d_ref"):
                     idx_md = self.cmb_mode.findData("stabilize_auto")
                     if idx_md >= 0:
                         self.cmb_mode.setCurrentIndex(idx_md)
-                self._log("Packed thumbnail (2/3 RGB + 1/3 Alpha) detected automatically.")
+            self._log(f"Reference mask auto-detected: {det_desc} ({det_mode}).")
             self._update_auto_info()
             self._refresh_preview_current_frame()
         except Exception as e:
@@ -939,7 +997,28 @@ class MainWindow(QMainWindow):
         if self.meta_target:
             parts.append(f"HD: {self.meta_target.width}×{self.meta_target.height} ({self.meta_target.frame_count}F)")
         if self.meta_ref:
-            mask_tag = "2/3+1/3" if self.cmb_mask.currentData() == "packed_2_3" else self.cmb_mask.currentData()
+            short_lbl = {
+                "packed_2_3": "2/3+1/3",
+                "auto_black": "black bg",
+                "chroma_green": "green chroma",
+                "chroma_cyan": "cyan chroma",
+                "mov_alpha": "native alpha",
+                "external_alpha": "ext alpha",
+            }
+            eff = self._effective_mask_mode()
+            tag = short_lbl.get(eff, eff)
+            vt = self.ed_target.text().strip()
+            vr = self.ed_ref.text().strip()
+            if (
+                self.cmb_mask.currentData() == "auto"
+                and vt and vr and os.path.exists(vt) and os.path.exists(vr)
+                and (not looks_like_reference_video(vr, self.meta_ref))
+                and looks_like_reference_video(vt, self.meta_target)
+            ):
+                t_m, _ = detect_reference_mask_mode(vt, self.meta_target)
+                mask_tag = f"Auto→Target {short_lbl.get(t_m, t_m)} (inv)"
+            else:
+                mask_tag = f"Auto→{tag}" if self.cmb_mask.currentData() == "auto" else tag
             parts.append(f"Ref: {self.meta_ref.width}×{self.meta_ref.height} ({self.meta_ref.frame_count}F, {mask_tag})")
         if self.meta_target and self.meta_ref and abs(self.meta_target.fps - self.meta_ref.fps) < 0.1:
             df = self.meta_target.frame_count - self.meta_ref.frame_count
@@ -1065,7 +1144,7 @@ class MainWindow(QMainWindow):
             video_target=self.ed_target.text().strip(),
             video_ref=self.ed_ref.text().strip(),
             video_ext_mask=self.ed_ext_mask.text().strip(),
-            mask_mode=self.cmb_mask.currentData(),
+            mask_mode=self._effective_mask_mode(),
             flip_ref_h=self.chk_flip_h.isChecked(),
             flip_ref_v=self.chk_flip_v.isChecked(),
             auto_sync=(allow_auto_sync and self.chk_auto_sync.isChecked() and fs == 0),
@@ -1130,7 +1209,7 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(0)
         self.lbl_status.setText("Detecting offset...")
         w = SyncWorker(
-            vt, vr, self.cmb_mask.currentData(),
+            vt, vr, self._effective_mask_mode(),
             self.dsp_sync_anchor.value(), self.dsp_sync_range.value(),
             self.chk_clahe.isChecked(),
             flip_ref_h=self.chk_flip_h.isChecked(),
@@ -1183,6 +1262,7 @@ class MainWindow(QMainWindow):
 
     def _launch_track_worker(self, cfg: JobConfig):
         self._stop_play()
+        self._last_live_preview = None
         self._set_busy(True)
         self.progress_bar.setValue(0)
         self.lbl_status.setText("Starting...")
@@ -1199,10 +1279,52 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(int(100 * cur / max(tot, 1)))
         self.lbl_status.setText(msg)
 
-    def _on_live_preview(self, img: np.ndarray, idx: int, conf: float):
-        self.preview.show_bgr_frame(img, f"Processing frame {idx} | ZNCC: {conf:.3f}")
+    def _render_live_preview_payload(self, payload, idx: int, conf: float):
+        view_mode = self.cmb_view.currentData()
+        view_label = self.cmb_view.currentText()
+        if not isinstance(payload, dict):
+            self.preview.show_bgr_frame(payload, f"Processing frame {idx} | ZNCC: {conf:.3f}")
+            return
+        estab = payload.get("estab")
+        raw_t = payload.get("raw_t", estab)
+        ref = payload.get("ref")
+        mask = payload.get("mask")
+        raw_ref = payload.get("raw_ref", ref)
+        raw_mask = payload.get("raw_mask", mask)
+        opacity = self.sld_opacity.value() / 100.0
+        out = estab
+        if view_mode == "mask_check" and raw_mask is not None:
+            out = cv2.cvtColor(raw_mask, cv2.COLOR_GRAY2BGR)
+        elif view_mode == "sync_overlay" and raw_t is not None and raw_ref is not None and raw_mask is not None:
+            g_t = cv2.cvtColor(raw_t, cv2.COLOR_BGR2GRAY)
+            g_r = cv2.bitwise_and(cv2.cvtColor(raw_ref, cv2.COLOR_BGR2GRAY), raw_mask)
+            out = np.zeros_like(raw_t)
+            out[:, :, 0] = g_r
+            out[:, :, 2] = g_r
+            out[:, :, 1] = g_t
+        elif view_mode == "aligned_mg" and estab is not None and ref is not None and mask is not None:
+            g_b = cv2.cvtColor(estab, cv2.COLOR_BGR2GRAY)
+            g_r = cv2.bitwise_and(cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY), mask)
+            out = np.zeros_like(estab)
+            out[:, :, 0] = g_r
+            out[:, :, 2] = g_r
+            out[:, :, 1] = g_b
+        elif view_mode == "diff" and estab is not None and ref is not None:
+            out = np.clip(cv2.absdiff(estab, ref).astype(np.float32) * 2.0, 0, 255).astype(np.uint8)
+        elif view_mode == "overlay" and estab is not None and ref is not None and mask is not None:
+            alpha = (mask.astype(np.float32) / 255.0 * opacity)[:, :, None]
+            out = np.clip(ref * alpha + estab * (1.0 - alpha), 0, 255).astype(np.uint8)
+        elif view_mode == "stabilized" and estab is not None:
+            out = estab
+        if out is not None:
+            self.preview.show_bgr_frame(out, f"Processing frame {idx} | ZNCC: {conf:.3f} | {view_label}")
+
+    def _on_live_preview(self, img, idx: int, conf: float):
+        self._last_live_preview = (img, idx, conf)
+        self._render_live_preview_payload(img, idx, conf)
 
     def _on_track_finished(self, res: TrackResult):
+        self._last_live_preview = None
         self._set_busy(False)
         self.active_worker = None
         if self._reprocess_slice is not None and self.current_result is not None and res.kind == self.current_result.kind:
@@ -1230,6 +1352,7 @@ class MainWindow(QMainWindow):
             self._load_result_into_editor(res)
 
     def _on_worker_failed(self, err: str):
+        self._last_live_preview = None
         self._set_busy(False)
         self.active_worker = None
         self.lbl_status.setText("Error")
@@ -1353,6 +1476,10 @@ class MainWindow(QMainWindow):
         self.spn_cur_frame.setValue(target)
 
     def _refresh_preview_current_frame(self):
+        if self.active_worker is not None and self._last_live_preview is not None:
+            self._render_live_preview_payload(*self._last_live_preview)
+            return
+
         vt = self.ed_target.text().strip()
         vr = self.ed_ref.text().strip()
         if not vt or not os.path.exists(vt):
@@ -1362,12 +1489,15 @@ class MainWindow(QMainWindow):
         fps_r = self.meta_ref.fps if self.meta_ref else fps_t
         idx_rel = self.spn_cur_frame.value()
 
+        def _same_p(a: str, b: str) -> bool:
+            return bool(a and b and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)))
+
         res = self.current_result
-        same_target = res is not None and res.video_target_path == vt
+        same_target = res is not None and _same_p(res.video_target_path, vt)
         base_t = res.start_frame_ae if same_target else int(round(self.dsp_start_target.value() * fps_t))
         base_r_sec = (
             res.start_ref_sec
-            if (res is not None and res.video_ref_path == vr)
+            if (res is not None and _same_p(res.video_ref_path, vr))
             else self.dsp_start_ref.value()
         )
 
@@ -1385,7 +1515,7 @@ class MainWindow(QMainWindow):
             if f_r is not None:
                 rgb_r, mask_r = extract_rgb_and_mask(
                     f_r,
-                    mask_mode=self.cmb_mask.currentData(),
+                    mask_mode=self._effective_mask_mode(),
                     target_size=(w, h),
                     black_threshold=self.spn_black.value(),
                     flip_h=self.chk_flip_h.isChecked(),
@@ -1642,7 +1772,7 @@ class MainWindow(QMainWindow):
             self.current_result,
             out_path,
             render_mode=rmode,
-            mask_mode=self.cmb_mask.currentData(),
+            mask_mode=self._effective_mask_mode(),
             use_nvenc=self.chk_nvenc.isChecked(),
         )
         w.progress.connect(self._on_worker_progress)
@@ -1704,6 +1834,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Empty queue", "Add at least one job using '+ Add to Queue'.")
             return
         self._stop_play()
+        self._last_live_preview = None
         self._set_busy(True)
         w = QueueWorker(self.queue_items)
         w.item_status.connect(self._on_queue_item_status)
@@ -1721,6 +1852,7 @@ class MainWindow(QMainWindow):
             self._refresh_queue_table()
 
     def _on_queue_all_finished(self):
+        self._last_live_preview = None
         self._set_busy(False)
         self.active_worker = None
         self.lbl_status.setText("Queue finished")

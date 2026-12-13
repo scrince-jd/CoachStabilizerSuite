@@ -34,7 +34,14 @@ class HardwareInfo:
     nvenc_available: bool
 
     def summary(self) -> str:
-        gpu_txt = f"NVIDIA CUDA: {self.gpu_name}" if self.cuda_available else "CPU (no PyTorch CUDA)"
+        if self.cuda_available:
+            gpu_txt = f"NVIDIA CUDA: {self.gpu_name}"
+        elif self.gpu_name and self.nvenc_available:
+            gpu_txt = f"CPU + {self.gpu_name} (NVENC; PyTorch CPU-only)"
+        elif self.gpu_name:
+            gpu_txt = f"CPU ({self.gpu_name} detected, no PyTorch CUDA)"
+        else:
+            gpu_txt = "CPU (no NVIDIA GPU)"
         nvenc_txt = "NVENC OK" if self.nvenc_available else "NVENC not detected"
         yolo_txt = "AI Pose OK" if self.yolo_available else "AI Pose optional"
         return f"{gpu_txt} | {nvenc_txt} | {yolo_txt} | {self.cpu_cores} CPU threads"

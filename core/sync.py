@@ -6,7 +6,14 @@ import numpy as np
 from .auto_tune import color_grad_mag, color_grad_mag_u8
 from .filters import is_valid_homography
 from .precise import gn_ic_align, gn_ic_align_per_component
-from .video_io import compute_gray, extract_rgb_and_mask
+from .video_io import (
+    FFmpegAlphaReader,
+    compute_gray,
+    detect_reference_mask_mode,
+    extract_rgb_and_mask,
+    is_packed_thumbnail,
+    looks_like_reference_video,
+)
 
 
 def _match_sift(matcher, kp_ref, des_ref, kp_fin, des_fin, w: int, h: int, ratio: float = 0.77):
@@ -196,6 +203,23 @@ def detect_video_offset(
         if log_cb:
             log_cb(msg)
 
+    if (
+        mask_mode in ("auto", "auto_black", "packed_2_3", "mov_alpha")
+        and (not looks_like_reference_video(video_ref))
+        and looks_like_reference_video(video_target)
+    ):
+        det_t_m, _ = detect_reference_mask_mode(video_target)
+        ini_r_sw, ini_t_sw, sc_sw = detect_video_offset(
+            video_ref, video_target, mask_mode=det_t_m,
+            anchor_ref_sec=anchor_ref_sec, search_range_sec=search_range_sec,
+            use_clahe=use_clahe, flip_ref_h=flip_ref_h, flip_ref_v=flip_ref_v,
+            log_cb=log_cb, progress_cb=progress_cb, stop_check=stop_check,
+        )
+        return ini_t_sw, ini_r_sw, sc_sw
+
+    if mask_mode == "auto" or (mask_mode == "packed_2_3" and not is_packed_thumbnail(video_ref)):
+        mask_mode, _ = detect_reference_mask_mode(video_ref)
+
     t0 = time.perf_counter()
     cap_fin = cv2.VideoCapture(video_target)
     cap_ref = cv2.VideoCapture(video_ref)
@@ -210,6 +234,8 @@ def detect_video_offset(
     fps_ref = float(cap_ref.get(cv2.CAP_PROP_FPS) or fps_fin)
     total_fin = int(cap_fin.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     total_ref = int(cap_ref.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    w_ref_raw = int(cap_ref.get(cv2.CAP_PROP_FRAME_WIDTH) or w_fin)
+    h_ref_raw = int(cap_ref.get(cv2.CAP_PROP_FRAME_HEIGHT) or h_fin)
     cap_fin.release()
     dur_ref = total_ref / max(fps_ref, 1e-6)
 
@@ -224,65 +250,124 @@ def detect_video_offset(
     kern_e = np.ones((5, 5), np.uint8)
 
     offsets_ancla = [0.0, 1.8, 3.6, 5.4, 7.2]
-    frames_obj = [int(round((anchor_ref_sec + dt) * fps_ref)) for dt in offsets_ancla]
-    max_frame_ref = max(frames_obj) + int(round(5.0 * fps_ref))
 
-    log(f"Sync: extracting 5 reference anchor poses (~{anchor_ref_sec:.1f}s)...")
-    anclas: List[dict] = []
-    idx_ref = 0
-    sig = 0
-    try:
-        while idx_ref <= max_frame_ref and sig < len(frames_obj):
-            if stop_check and stop_check():
-                raise InterruptedError("Synchronization canceled.")
-            if idx_ref < frames_obj[sig]:
-                if not cap_ref.grab():
+    def _collect_anchors(start_sec_a: float, min_mask_px: Optional[int] = None) -> List[dict]:
+        frames_obj_a = [int(round((start_sec_a + dt) * fps_ref)) for dt in offsets_ancla]
+        max_frame_a = max(frames_obj_a) + int(round(6.0 * fps_ref))
+        if min_mask_px is None:
+            min_mask_px = max(1200, int(0.006 * w * h))
+        min_gap_f = max(15, int(round(1.0 * fps_ref)))
+        out_a: List[dict] = []
+        sig_a = 0
+        last_taken = -10**9
+        if mask_mode == "mov_alpha":
+            try:
+                f0 = frames_obj_a[0]
+                dur_a = max(1.0, (max_frame_a - f0 + 5) / max(fps_ref, 1e-6))
+                ard = FFmpegAlphaReader(video_ref, w_ref_raw, h_ref_raw, start_sec=f0 / max(fps_ref, 1e-6), out_size=(w, h), threads=2, duration_sec=dur_a)
+                try:
+                    idx_a = f0
+                    while idx_a <= max_frame_a and sig_a < len(frames_obj_a):
+                        if stop_check and stop_check():
+                            raise InterruptedError("Synchronization canceled.")
+                        ok_a, fr_a, alp_a = ard.read()
+                        if not ok_a or fr_a is None:
+                            break
+                        if idx_a < frames_obj_a[sig_a] or (idx_a - last_taken) < min_gap_f:
+                            idx_a += 1
+                            continue
+                        rgb, mask = extract_rgb_and_mask(
+                            fr_a, mask_mode="mov_alpha", target_size=(w, h), alpha_channel=alp_a,
+                            alpha_threshold=210, erode_px=1, flip_h=flip_ref_h, flip_v=flip_ref_v,
+                        )
+                        if cv2.countNonZero(mask) >= min_mask_px:
+                            gris = compute_gray(rgb, use_clahe=use_clahe)
+                            kp, des = sift.detectAndCompute(gris, mask)
+                            mask_d = cv2.dilate(mask, kern_e)
+                            edge_u8 = color_grad_mag_u8(rgb)
+                            kp_e, des_e = sift.detectAndCompute(edge_u8, mask_d)
+                            if (des is not None and len(kp) >= 10) or (des_e is not None and len(kp_e) >= 10):
+                                rs_s = cv2.resize(rgb, (tw_s, th_s), interpolation=cv2.INTER_AREA)
+                                mk_s = cv2.resize(mask_d, (tw_s, th_s), interpolation=cv2.INTER_NEAREST)
+                                ys_s, xs_s = np.where(mk_s > 0)
+                                e_tpl, e_org = None, (0, 0)
+                                if len(xs_s) >= 40:
+                                    bx0, bx1 = max(0, int(xs_s.min()) - 1), min(tw_s, int(xs_s.max()) + 2)
+                                    by0, by1 = max(0, int(ys_s.min()) - 1), min(th_s, int(ys_s.max()) + 2)
+                                    e_tpl = (color_grad_mag(rs_s)[by0:by1, bx0:bx1] * (mk_s[by0:by1, bx0:bx1] > 0)).astype(np.float32)
+                                    e_org = (bx0, by0)
+                                out_a.append({
+                                    "t_ref": idx_a / fps_ref, "rgb": rgb, "gray": cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY),
+                                    "mask": mask, "kp": kp, "des": des, "kp_e": kp_e, "des_e": des_e,
+                                    "edge_tpl": e_tpl, "edge_origin": e_org,
+                                })
+                                last_taken = idx_a
+                                sig_a += 1
+                        idx_a += 1
+                finally:
+                    ard.release()
+                return out_a
+            except InterruptedError:
+                raise
+            except Exception:
+                pass
+        cap_r = cv2.VideoCapture(video_ref)
+        try:
+            idx_a = 0
+            while idx_a <= max_frame_a and sig_a < len(frames_obj_a):
+                if stop_check and stop_check():
+                    raise InterruptedError("Synchronization canceled.")
+                if idx_a < frames_obj_a[sig_a] or (idx_a - last_taken) < min_gap_f:
+                    if not cap_r.grab():
+                        break
+                    idx_a += 1
+                    continue
+                ok, fr = cap_r.read()
+                if not ok:
                     break
-                idx_ref += 1
-                continue
-            ok, fr = cap_ref.read()
-            if not ok:
-                break
-            rgb, mask = extract_rgb_and_mask(
-                fr, mask_mode=mask_mode, target_size=(w, h),
-                alpha_threshold=210, erode_px=1, flip_h=flip_ref_h, flip_v=flip_ref_v,
-            )
-            if cv2.countNonZero(mask) >= 100:
-                gris = compute_gray(rgb, use_clahe=use_clahe)
-                kp, des = sift.detectAndCompute(gris, mask)
-                mask_d = cv2.dilate(mask, kern_e)
-                edge_u8 = color_grad_mag_u8(rgb)
-                kp_e, des_e = sift.detectAndCompute(edge_u8, mask_d)
-                has_y = des is not None and len(kp) >= 10
-                has_e = des_e is not None and len(kp_e) >= 10
-                if has_y or has_e:
-                    # Plantilla compacta de bordes 240px para respaldo extremo sin SIFT
-                    rs_s = cv2.resize(rgb, (tw_s, th_s), interpolation=cv2.INTER_AREA)
-                    mk_s = cv2.resize(mask_d, (tw_s, th_s), interpolation=cv2.INTER_NEAREST)
-                    ys_s, xs_s = np.where(mk_s > 0)
-                    e_tpl, e_org = None, (0, 0)
-                    if len(xs_s) >= 40:
-                        bx0, bx1 = max(0, int(xs_s.min()) - 1), min(tw_s, int(xs_s.max()) + 2)
-                        by0, by1 = max(0, int(ys_s.min()) - 1), min(th_s, int(ys_s.max()) + 2)
-                        em_s = color_grad_mag(rs_s)[by0:by1, bx0:bx1] * (mk_s[by0:by1, bx0:bx1] > 0)
-                        e_tpl = em_s.astype(np.float32)
-                        e_org = (bx0, by0)
-                    anclas.append({
-                        "t_ref": idx_ref / fps_ref,
-                        "rgb": rgb,
-                        "gray": cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY),
-                        "mask": mask,
-                        "kp": kp,
-                        "des": des,
-                        "kp_e": kp_e,
-                        "des_e": des_e,
-                        "edge_tpl": e_tpl,
-                        "edge_origin": e_org,
-                    })
-                    sig += 1
-            idx_ref += 1
-    finally:
-        cap_ref.release()
+                rgb, mask = extract_rgb_and_mask(
+                    fr, mask_mode=mask_mode, target_size=(w, h),
+                    alpha_threshold=210, erode_px=1, flip_h=flip_ref_h, flip_v=flip_ref_v,
+                )
+                if cv2.countNonZero(mask) >= min_mask_px:
+                    gris = compute_gray(rgb, use_clahe=use_clahe)
+                    kp, des = sift.detectAndCompute(gris, mask)
+                    mask_d = cv2.dilate(mask, kern_e)
+                    edge_u8 = color_grad_mag_u8(rgb)
+                    kp_e, des_e = sift.detectAndCompute(edge_u8, mask_d)
+                    if (des is not None and len(kp) >= 10) or (des_e is not None and len(kp_e) >= 10):
+                        rs_s = cv2.resize(rgb, (tw_s, th_s), interpolation=cv2.INTER_AREA)
+                        mk_s = cv2.resize(mask_d, (tw_s, th_s), interpolation=cv2.INTER_NEAREST)
+                        ys_s, xs_s = np.where(mk_s > 0)
+                        e_tpl, e_org = None, (0, 0)
+                        if len(xs_s) >= 40:
+                            bx0, bx1 = max(0, int(xs_s.min()) - 1), min(tw_s, int(xs_s.max()) + 2)
+                            by0, by1 = max(0, int(ys_s.min()) - 1), min(th_s, int(ys_s.max()) + 2)
+                            e_tpl = (color_grad_mag(rs_s)[by0:by1, bx0:bx1] * (mk_s[by0:by1, bx0:bx1] > 0)).astype(np.float32)
+                            e_org = (bx0, by0)
+                        out_a.append({
+                            "t_ref": idx_a / fps_ref, "rgb": rgb, "gray": cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY),
+                            "mask": mask, "kp": kp, "des": des, "kp_e": kp_e, "des_e": des_e,
+                            "edge_tpl": e_tpl, "edge_origin": e_org,
+                        })
+                        last_taken = idx_a
+                        sig_a += 1
+                idx_a += 1
+        finally:
+            cap_r.release()
+        return out_a
+
+    cap_ref.release()
+    log(f"Sync: extracting 5 reference anchor poses (~{anchor_ref_sec:.1f}s)...")
+    anclas = _collect_anchors(anchor_ref_sec)
+    if len(anclas) < 3 and dur_ref > anchor_ref_sec + 25.0:
+        alt_s = min(dur_ref - 12.0, max(anchor_ref_sec + 30.0, dur_ref * 0.42))
+        log(f"Sync: few visible poses at {anchor_ref_sec:.1f}s — retrying at ~{alt_s:.1f}s...")
+        anclas_alt = _collect_anchors(alt_s)
+        if len(anclas_alt) > len(anclas):
+            anclas = anclas_alt
+    if not anclas:
+        anclas = _collect_anchors(anchor_ref_sec, min_mask_px=100)
 
     if not anclas:
         raise RuntimeError("No visible poses found in the reference video. Check the mask mode.")
@@ -298,7 +383,7 @@ def detect_video_offset(
         if 0 not in quick_bases:
             quick_bases.append(0)
 
-        fast_anclas = anclas[:4]
+        fast_anclas = anclas
         quick_offsets = sorted({b + df for b in quick_bases for df in range(-2, 3)})
         need_t = [int(round(a["t_ref"] * fps_fin)) + off for a in fast_anclas for off in quick_offsets]
         raw_t = _read_frames_by_indices(video_target, need_t, stop_check=stop_check)
@@ -341,13 +426,20 @@ def detect_video_offset(
             tight: bool = False,
             b_inl: int = 0,
             nbr_inl: int = 0,
+            nbr2_cc: Optional[float] = None,
         ) -> bool:
             margin = b_cc - nbr_cc
             if b_cc >= 0.65 and margin >= 0.008 and b_inl >= 80 and b_inl >= 1.45 * max(nbr_inl, 1):
                 return True
             if tight:
                 return (b_cc >= 0.88 and margin >= 0.015) or (b_cc >= 0.74 and margin >= 0.06)
-            return (b_cc >= 0.86 and margin >= 0.015) or (b_cc >= 0.72 and margin >= 0.05)
+            if (b_cc >= 0.86 and margin >= 0.015) or (b_cc >= 0.72 and margin >= 0.05):
+                return True
+            if b_cc >= 0.56 and margin >= 0.14 and b_inl >= 45:
+                return True
+            if nbr2_cc is not None and b_cc >= 0.60 and margin >= 0.028 and (b_cc - nbr2_cc) >= 0.065 and b_inl >= 50:
+                return True
+            return False
 
         q_scores: Dict[int, Tuple[float, int]] = {}
         # Fase 1: desfase natural principal ± 1 (y si el ganador es ±1, verifica su vecino exterior)
@@ -369,16 +461,26 @@ def detect_video_offset(
             best_off, best_cc, best_inl = p_best, p_cc, p_inl
             found_quick = True
         else:
-            # Fase 2: evaluar el resto de desfases rápidos (diff_f ± 2 y 0 ± 2) con respaldo Edge-SIFT
+            # Fase 2: evaluar todos los desfases rápidos (diff_f ± 2 y 0 ± 2), re-evaluando con Edge-SIFT si Y fue débil
+            need_edge_q = (p_cc < 0.85) or (p_inl < 40)
             for off in quick_offsets:
-                if off not in q_scores:
-                    _ensure_sift_for_offset(off, with_edge=(p_inl < 20))
-                    q_scores[off] = _score_offset_zncc(fast_anclas, fin_quick, off, fps_fin, matcher, w, h)
+                if off not in q_scores or need_edge_q:
+                    _ensure_sift_for_offset(off, with_edge=need_edge_q)
+                    sc_new = _score_offset_zncc(
+                        fast_anclas, fin_quick, off, fps_fin, matcher, w, h, use_edge_fallback=need_edge_q
+                    )
+                    if off not in q_scores or sc_new > q_scores[off]:
+                        q_scores[off] = sc_new
             best_off = max(q_scores.keys(), key=lambda k: (q_scores[k][0], q_scores[k][1]))
             best_cc, best_inl = q_scores[best_off]
             bl = q_scores.get(best_off - 1, (0.0, 0))
             br = q_scores.get(best_off + 1, (0.0, 0))
-            found_quick = _is_sharp_peak(best_cc, max(bl[0], br[0]), tight=False, b_inl=best_inl, nbr_inl=max(bl[1], br[1]))
+            bl2 = q_scores.get(best_off - 2)
+            br2 = q_scores.get(best_off + 2)
+            nbr2_cc = max(bl2[0], br2[0]) if (bl2 is not None and br2 is not None) else None
+            found_quick = _is_sharp_peak(
+                best_cc, max(bl[0], br[0]), tight=False, b_inl=best_inl, nbr_inl=max(bl[1], br[1]), nbr2_cc=nbr2_cc
+            )
 
         if found_quick:
             if progress_cb:
@@ -395,7 +497,7 @@ def detect_video_offset(
         # ---- Vía intermedia (±32 frames alrededor de 0, p. ej. si el thumbnail trae frames extra al final) ----
         mid_rad = min(32, int(round(search_range_sec * fps_fin)))
         if mid_rad >= 6:
-            a0 = anclas[0]
+            a0 = max(anclas, key=lambda a: len(a["kp"]) + len(a["kp_e"]))
             f_ref_0 = int(round(a0["t_ref"] * fps_fin))
             mid_dfs = [df for df in range(-mid_rad, mid_rad + 1, 2)]
             need_mid = [f_ref_0 + df for df in mid_dfs if (f_ref_0 + df) not in raw_t]
@@ -450,7 +552,10 @@ def detect_video_offset(
                 m_cc, m_inl = q_scores[m_best]
                 ml = q_scores.get(m_best - 1, (0.0, 0))
                 mr = q_scores.get(m_best + 1, (0.0, 0))
-                if _is_sharp_peak(m_cc, max(ml[0], mr[0]), tight=False, b_inl=m_inl, nbr_inl=max(ml[1], mr[1])):
+                ml2 = q_scores.get(m_best - 2)
+                mr2 = q_scores.get(m_best + 2)
+                m_nbr2 = max(ml2[0], mr2[0]) if (ml2 is not None and mr2 is not None) else None
+                if _is_sharp_peak(m_cc, max(ml[0], mr[0]), tight=False, b_inl=m_inl, nbr_inl=max(ml[1], mr[1]), nbr2_cc=m_nbr2):
                     if progress_cb:
                         progress_cb(10, 10)
                     mejor_dt = m_best / fps_fin
@@ -521,9 +626,10 @@ def detect_video_offset(
                 break
         return out_p
 
-    # 1) Barrido SIFT en luminancia Y (usa ancla 0 y, si hay pocos hits, también ancla 2)
+    # 1) Barrido SIFT en luminancia Y (usa las 2 anclas más ricas en keypoints)
     candidatos: List[Tuple[float, int]] = []
-    probe_anclas = [anclas[0]] + ([anclas[2]] if len(anclas) >= 3 else [])
+    anclas_by_kp = sorted(anclas, key=lambda a: len(a["kp"]) + len(a["kp_e"]), reverse=True)
+    probe_anclas = anclas_by_kp[:2]
     total_steps = max(1, len(buffer_fin) // 2)
     used_edge_mode = False
 
@@ -553,18 +659,20 @@ def detect_video_offset(
         log("Sync: few grayscale SIFT keypoints; trying Edge-SIFT (recolor-tolerant)...")
         used_edge_mode = True
         e_cands: List[Tuple[float, int]] = []
-        a0 = anclas[0]
-        f_ref_0 = int(round(a0["t_ref"] * fps_fin))
-        for pos in range(0, len(buffer_fin), 2):
-            if stop_check and stop_check():
-                raise InterruptedError("Synchronization canceled.")
-            df_cand = buffer_fin[pos][0] - f_ref_0
-            dt = df_cand / fps_fin
-            if -search_range_sec <= dt <= search_range_sec:
-                kp_e, des_e = get_sift_e(pos)
-                inl_e, _ = _match_sift(matcher, a0["kp_e"], a0["des_e"], kp_e, des_e, w, h, ratio=0.79)
-                if inl_e >= 8:
-                    e_cands.append((float(inl_e), df_cand))
+        for anc_p in probe_anclas:
+            f_ref_a = int(round(anc_p["t_ref"] * fps_fin))
+            for pos in range(0, len(buffer_fin), 2):
+                if stop_check and stop_check():
+                    raise InterruptedError("Synchronization canceled.")
+                df_cand = buffer_fin[pos][0] - f_ref_a
+                dt = df_cand / fps_fin
+                if -search_range_sec <= dt <= search_range_sec:
+                    kp_e, des_e = get_sift_e(pos)
+                    inl_e, _ = _match_sift(matcher, anc_p["kp_e"], anc_p["des_e"], kp_e, des_e, w, h, ratio=0.79)
+                    if inl_e >= 8:
+                        e_cands.append((float(inl_e), df_cand))
+            if e_cands and max(c[0] for c in e_cands) >= 20:
+                break
         picos = _collect_peaks(candidatos + e_cands, max_peaks=6)
 
     # 3) Respaldo extremo: coincidencia multi-escala de bordes a 240px (si el vestuario carece de textura SIFT)
@@ -619,6 +727,16 @@ def detect_video_offset(
             if key > best_key:
                 best_key = key
                 best_df = df_try
+
+    if best_key[0] < 0.35 and dur_ref > anchor_ref_sec + 30.0 and anchor_ref_sec < dur_ref * 0.38:
+        alt_anchor = min(dur_ref - 12.0, max(anchor_ref_sec + 30.0, dur_ref * 0.42))
+        log(f"Sync: weak match at ~{anchor_ref_sec:.0f}s (ZNCC={best_key[0]:.3f}); retrying anchors at ~{alt_anchor:.0f}s...")
+        return detect_video_offset(
+            video_target, video_ref, mask_mode=mask_mode,
+            anchor_ref_sec=alt_anchor, search_range_sec=search_range_sec,
+            use_clahe=use_clahe, flip_ref_h=flip_ref_h, flip_ref_v=flip_ref_v,
+            log_cb=log_cb, progress_cb=progress_cb, stop_check=stop_check,
+        )
 
     if progress_cb:
         progress_cb(total_steps, total_steps)
