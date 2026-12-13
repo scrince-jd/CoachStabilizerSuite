@@ -60,6 +60,7 @@ def _run_cli(args) -> int:
         smooth_preset=args.smooth,
         auto_repair_bad=not args.no_repair,
         respect_cuts=not args.no_cuts,
+        alpha_edge_mode=args.alpha_edge,
         ae_lang=args.lang,
         use_nvenc=(hw.nvenc_available and not args.no_nvenc),
     )
@@ -111,7 +112,7 @@ def _run_cli(args) -> int:
 def main():
     if len(sys.argv) > 1:
         p = argparse.ArgumentParser(
-            description="Coach Stabilizer Suite v1.19 (launches the GUI when run without arguments)."
+            description="Coach Stabilizer Suite v1.20 (launches the GUI when run without arguments)."
         )
         p.add_argument("--target", required=True, help="Finished HD target video (.webm / .mp4 / .mov)")
         p.add_argument("--ref", default="", help="Packed thumbnail or RAW reference video")
@@ -143,6 +144,12 @@ def main():
         p.add_argument("--flip-v", action="store_true")
         p.add_argument("--no-repair", action="store_true")
         p.add_argument("--no-cuts", action="store_true")
+        p.add_argument(
+            "--alpha-edge",
+            default="off",
+            choices=["off", "feather", "cover"],
+            help="Native-alpha .mov clipped-border handling: off | feather (Option 1: AE Linear Wipe + Render) | cover (Option 2: Auto-Zoom Cover)",
+        )
         p.add_argument("--fps", type=float, default=0.0, help="Output FPS (0 = native; e.g. 25 to deduplicate 30 fps .mov)")
         p.add_argument("--noraw-anchor", default="floor", choices=["floor", "hip"], help="Anchor mode for no-RAW stabilization")
         p.add_argument("--noraw-scale", default="hybrid", choices=["hybrid", "bones", "glow"], help="Scale mode for no-RAW stabilization")

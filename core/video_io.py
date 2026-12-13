@@ -589,9 +589,17 @@ def apply_clahe_bgr(frame_bgr: np.ndarray, clip_limit: float = 2.2) -> np.ndarra
 
 
 class VideoExporter:
-    """Exporta .mp4 (NVENC si hay GPU NVIDIA + FFmpeg), .webm o .mov."""
+    """Exporta .mp4 (NVENC si hay GPU NVIDIA + FFmpeg), .webm o .mov (con soporte opcional de canal alfa)."""
 
-    def __init__(self, out_path: str, width: int, height: int, fps: float, use_nvenc: bool = True):
+    def __init__(
+        self,
+        out_path: str,
+        width: int,
+        height: int,
+        fps: float,
+        use_nvenc: bool = True,
+        with_alpha: bool = False,
+    ):
         self.out_path = out_path
         self.width = width
         self.height = height
@@ -604,22 +612,28 @@ class VideoExporter:
             os.makedirs(parent, exist_ok=True)
 
         ext = os.path.splitext(out_path)[1].lower()
+        self.with_alpha = bool(with_alpha and ext in (".mov", ".webm"))
         ffmpeg = shutil.which("ffmpeg")
 
         if ffmpeg:
+            in_pix = "bgra" if self.with_alpha else "bgr24"
             cmd = [
                 ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "rawvideo",
                 "-vcodec", "rawvideo",
-                "-pix_fmt", "bgr24",
+                "-pix_fmt", in_pix,
                 "-s", f"{width}x{height}",
                 "-r", f"{fps:.6f}",
                 "-i", "pipe:0",
             ]
             if ext == ".webm":
-                cmd += ["-c:v", "libvpx-vp9", "-crf", "24", "-b:v", "0", "-pix_fmt", "yuv420p", out_path]
+                out_pix = "yuva420p" if self.with_alpha else "yuv420p"
+                cmd += ["-c:v", "libvpx-vp9", "-crf", "24", "-b:v", "0", "-pix_fmt", out_pix, out_path]
             elif ext == ".mov":
-                cmd += ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", out_path]
+                if self.with_alpha:
+                    cmd += ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", out_path]
+                else:
+                    cmd += ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", out_path]
             else:
                 if use_nvenc:
                     cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18", "-pix_fmt", "yuv420p", out_path]
@@ -637,10 +651,15 @@ class VideoExporter:
     def write(self, frame_bgr: np.ndarray):
         if frame_bgr.shape[1] != self.width or frame_bgr.shape[0] != self.height:
             frame_bgr = cv2.resize(frame_bgr, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
+        if self.with_alpha:
+            if frame_bgr.ndim == 3 and frame_bgr.shape[2] == 3:
+                frame_bgr = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2BGRA)
+        elif frame_bgr.ndim == 3 and frame_bgr.shape[2] == 4:
+            frame_bgr = frame_bgr[:, :, :3]
         if self.proc is not None and self.proc.stdin is not None:
-            self.proc.stdin.write(frame_bgr.tobytes())
+            self.proc.stdin.write(np.ascontiguousarray(frame_bgr).tobytes())
         elif self.cv_writer is not None:
-            self.cv_writer.write(frame_bgr)
+            self.cv_writer.write(frame_bgr[:, :, :3] if frame_bgr.shape[2] == 4 else frame_bgr)
 
     def release(self):
         if self.proc is not None:

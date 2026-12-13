@@ -30,6 +30,10 @@ class TrackResult:
     visibilities: Optional[np.ndarray] = None  # (N,) fracción visible del coach dentro del encuadre [0..1]
     sync_score: int = 0
     auto_info: Dict[str, object] = field(default_factory=dict)  # Resumen de auto-calibración (v1.5)
+    alpha_edge_mode: str = "off"               # off | feather | cover (native-alpha targets only, v1.20)
+    edge_feather: Optional[np.ndarray] = None  # (N, 4, 2) float32 [comp_pct, feather_px] for (L, R, T, B)
+    pre_edge_data: Optional[np.ndarray] = None # Smoothed data before Option 2 cover reframe
+    alpha_edge_cache: Optional[Dict[str, object]] = None  # Cached low-res alpha border scan
 
     @property
     def num_frames(self) -> int:
@@ -37,6 +41,9 @@ class TrackResult:
 
     def reset_edits(self):
         self.data = self.raw_data.copy()
+        self.pre_edge_data = None
+        self.edge_feather = None
+        self.alpha_edge_mode = "off"
 
 
 def format_ae_keyframes(
@@ -137,13 +144,66 @@ def save_ae_txt(
         f.write(text)
 
 
+def _build_edge_feather_jsx_entries(result: TrackResult) -> List[Dict[str, object]]:
+    """Builds compact sparse keyframe entries for active ADBE Linear Wipe effects (Option 1)."""
+    sched = result.edge_feather
+    if sched is None or sched.ndim != 3 or sched.shape[1:] != (4, 2) or result.num_frames == 0:
+        return []
+    n = min(result.num_frames, int(sched.shape[0]))
+    names = ("Left", "Right", "Top", "Bottom")
+    angles = (90.0, 270.0, 180.0, 0.0)
+    entries: List[Dict[str, object]] = []
+    for k in range(4):
+        comp = sched[:n, k, 0]
+        feath = sched[:n, k, 1]
+        active = comp > 0.01
+        if not np.any(active):
+            continue
+        keep = active.copy()
+        keep[0] = True
+        keep[n - 1] = True
+        act_idx = np.where(active)[0]
+        for idx in act_idx:
+            if idx > 0:
+                keep[idx - 1] = True
+            if idx + 1 < n:
+                keep[idx + 1] = True
+        sel = np.where(keep)[0]
+        entries.append({
+            "name": f"Edge Feather ({names[k]})",
+            "angle": float(angles[k]),
+            "frames": [int(i) for i in sel],
+            "comp": [round(float(comp[i]), 3) for i in sel],
+            "feather": [round(float(feath[i]), 2) for i in sel],
+        })
+    return entries
+
+
 def generate_ae_jsx(result: TrackResult, flip_x_scale: bool = None, flip_y_scale: bool = None) -> str:
     """
     Genera script ExtendScript (.jsx) independiente del idioma de After Effects.
     Aplica los keyframes a partir de la posición actual del cabezal (comp.time).
+    Cuando Option 1 (Edge Feather) está activo, inserta efectos ADBE Linear Wipe antes del warp.
     """
     n = result.num_frames
     frames = list(range(n))
+    wipe_entries = _build_edge_feather_jsx_entries(result)
+    wipe_js_decl = f"    var edgeWipes = {json.dumps(wipe_entries)};\n" if wipe_entries else "    var edgeWipes = [];\n"
+    wipe_js_apply = """        var parade = layer.property("ADBE Effect Parade");
+        for (var w = 0; w < edgeWipes.length; w++) {
+            var ew = edgeWipes[w];
+            var lw = parade.addProperty("ADBE Linear Wipe");
+            lw.name = ew.name;
+            lw.property("ADBE Linear Wipe-0002").setValue(ew.angle);
+            var lwTimes = [];
+            for (var k = 0; k < ew.frames.length; k++) {
+                lwTimes.push(t0 + ew.frames[k] / fps);
+            }
+            lw.property("ADBE Linear Wipe-0001").setValuesAtTimes(lwTimes, ew.comp);
+            lw.property("ADBE Linear Wipe-0003").setValuesAtTimes(lwTimes, ew.feather);
+        }
+"""
+    wipe_msg = f" + {len(wipe_entries)} Edge Feather wipe(s)" if wipe_entries else ""
 
     if result.kind == "transform_2d":
         positions = [[round(float(result.data[i, 0]), 3), round(float(result.data[i, 1]), 3)] for i in range(n)]
@@ -172,7 +232,7 @@ def generate_ae_jsx(result: TrackResult, flip_x_scale: bool = None, flip_y_scale
     var frames = {json.dumps(frames)};
     var positions = {json.dumps(positions)};
     var scales = {json.dumps(scales)};
-
+{wipe_js_decl}
     var times = [];
     for (var i = 0; i < frames.length; i++) {{
         times.push(t0 + frames[i] / fps);
@@ -180,11 +240,11 @@ def generate_ae_jsx(result: TrackResult, flip_x_scale: bool = None, flip_y_scale
 
     app.beginUndoGroup("Coach Stabilizer Suite - Position and Scale");
     try {{
-        var tf = layer.property("ADBE Transform Group");
+{wipe_js_apply}        var tf = layer.property("ADBE Transform Group");
         tf.property("ADBE Anchor Point").setValue([{result.width / 2.0}, {result.height / 2.0}]);
         tf.property("ADBE Scale").setValuesAtTimes(times, scales);
         tf.property("ADBE Position").setValuesAtTimes(times, positions);
-        alert("Done: applied " + times.length + " keyframes (Position + Scale).");
+        alert("Done: applied " + times.length + " keyframes (Position + Scale){wipe_msg}.");
     }} catch (e) {{
         alert("Error applying keyframes: " + e.toString());
     }}
@@ -214,7 +274,7 @@ def generate_ae_jsx(result: TrackResult, flip_x_scale: bool = None, flip_y_scale
     var ur = {json.dumps(ur)};
     var ll = {json.dumps(ll)};
     var lr = {json.dumps(lr)};
-
+{wipe_js_decl}
     var times = [];
     for (var i = 0; i < frames.length; i++) {{
         times.push(t0 + frames[i] / fps);
@@ -222,12 +282,12 @@ def generate_ae_jsx(result: TrackResult, flip_x_scale: bool = None, flip_y_scale
 
     app.beginUndoGroup("Coach Stabilizer Suite - Corner Pin");
     try {{
-        var fx = layer.property("ADBE Effect Parade").addProperty("ADBE Corner Pin");
+{wipe_js_apply}        var fx = parade.addProperty("ADBE Corner Pin");
         fx.property("ADBE Corner Pin-0001").setValuesAtTimes(times, ul);
         fx.property("ADBE Corner Pin-0002").setValuesAtTimes(times, ur);
         fx.property("ADBE Corner Pin-0003").setValuesAtTimes(times, ll);
         fx.property("ADBE Corner Pin-0004").setValuesAtTimes(times, lr);
-        alert("Done: applied " + times.length + " keyframes to Corner Pin.");
+        alert("Done: applied " + times.length + " keyframes to Corner Pin{wipe_msg}.");
     }} catch (e) {{
         alert("Error applying keyframes: " + e.toString());
     }}

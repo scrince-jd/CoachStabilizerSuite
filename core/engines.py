@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from .ae_export import TrackResult
+from .alpha_edges import apply_alpha_edge_mitigation, apply_directional_alpha_feather
 from .auto_tune import format_auto_summary
 from .filters import (
     apply_postprocess,
@@ -87,6 +88,7 @@ class JobConfig:
     savgol_win: int = 0
     respect_cuts: bool = True
     auto_repair_bad: bool = True
+    alpha_edge_mode: str = "off"          # off | feather | cover (native-alpha targets only, v1.20)
 
     # Exportación directa opcional (para cola de tareas)
     ae_lang: str = "en"
@@ -431,6 +433,7 @@ def run_job(
     # Post-procesado unificado (umbral adaptativo + reparación + suavizado auto/polar local o SG 2D).
     # En modo sin RAW v1.12, `solve_noraw_trajectory` ya repara, reconcilia cortes y suaviza en espacio log;
     # solo se re-suaviza aquí si el usuario elige explícitamente un perfil fijo/manual distinto de auto/off.
+    cuts_detected = None
     if res.num_frames >= 2 and not (
         cfg.mode == "stabilize_2d_noraw" and cfg.smooth_preset in ("auto", "off")
     ):
@@ -445,6 +448,7 @@ def run_job(
             from_raw=True,
             auto_conf=cfg.auto_conf,
         )
+        cuts_detected = cuts
         if log_cb:
             eff_thr = res.auto_info.get("conf_threshold", cfg.conf_threshold)
             if fixed > 0:
@@ -455,6 +459,15 @@ def run_job(
                 summary = format_auto_summary(res.auto_info)
                 extra = f" — {summary}" if summary else ""
                 log_cb(f"Smoothing '{cfg.smooth_preset}' applied{cut_msg}{extra}.")
+
+    # Native-alpha clipped-edge mitigation (Option 1: Feather / Option 2: Auto-Zoom Cover, v1.20)
+    if res.num_frames >= 1 and cfg.alpha_edge_mode and cfg.alpha_edge_mode != "off":
+        apply_alpha_edge_mitigation(
+            res,
+            mode=cfg.alpha_edge_mode,
+            cuts=(None if cfg.respect_cuts else []),
+            log_cb=log_cb,
+        )
 
     return res
 
@@ -1187,17 +1200,27 @@ def render_result_video(
     if need_ref and (mask_mode == "auto" or (mask_mode == "packed_2_3" and not is_packed_thumbnail(result.video_ref_path))):
         mask_mode, _ = detect_reference_mask_mode(result.video_ref_path)
 
-    exporter = VideoExporter(out_path, result.width, result.height, result.fps, use_nvenc=use_nvenc)
-    frame_q: "queue.Queue" = queue.Queue(maxsize=10)
-    rd_stop = threading.Event()
-    rd_err = []
-
     meta_t = probe_video(result.video_target_path)
     fps_t = float(meta_t.fps or result.fps)
     resample_t = abs(fps_t - float(result.fps)) > 0.05
     alpha_t = has_alpha_channel(result.video_target_path) or (
         (not need_ref) and mask_mode == "mov_alpha"
     )
+    out_ext = os.path.splitext(out_path)[1].lower()
+    keep_alpha = bool(alpha_t and render_mode == "stabilized" and out_ext in (".mov", ".webm"))
+    feather_sched = result.edge_feather if (alpha_t and result.edge_feather is not None) else None
+
+    exporter = VideoExporter(
+        out_path,
+        result.width,
+        result.height,
+        result.fps,
+        use_nvenc=use_nvenc,
+        with_alpha=keep_alpha,
+    )
+    frame_q: "queue.Queue" = queue.Queue(maxsize=10)
+    rd_stop = threading.Event()
+    rd_err = []
 
     def _rd():
         alpha_rd = None
@@ -1230,11 +1253,16 @@ def render_result_video(
             for i in range(n):
                 if rd_stop.is_set():
                     break
+                a_out = None
                 if alpha_rd is not None:
                     ok_t, bgr_t, a_t = alpha_rd.read()
                     if not ok_t:
                         break
+                    if feather_sched is not None and i < len(feather_sched):
+                        a_t = apply_directional_alpha_feather(a_t, feather_sched[i])
                     fr_t = composite_alpha_bgr(bgr_t, a_t, (0, 0, 0))
+                    if keep_alpha:
+                        a_out = a_t
                 else:
                     if resample_t:
                         tgt_t = int(round((i / float(result.fps)) * fps_t))
@@ -1255,7 +1283,7 @@ def render_result_video(
                         ref_idx += 1
                 while not rd_stop.is_set():
                     try:
-                        frame_q.put((i, fr_t, fr_r), timeout=0.1)
+                        frame_q.put((i, fr_t, fr_r, a_out), timeout=0.1)
                         break
                     except queue.Full:
                         continue
@@ -1282,12 +1310,17 @@ def render_result_video(
             item = frame_q.get()
             if item is None:
                 break
-            i, fr_t, fr_r = item
+            i, fr_t, fr_r, a_t = item
 
             if result.kind == "corner_pin_3d":
                 H = corners_to_homography(result.data[i], result.width, result.height)
                 out_fr = cv2.warpPerspective(fr_t, H, (result.width, result.height), flags=cv2.INTER_CUBIC)
-                if render_mode in ("raw_over_target", "diff") and fr_r is not None:
+                if keep_alpha and a_t is not None:
+                    a_w = cv2.warpPerspective(a_t, H, (result.width, result.height), flags=cv2.INTER_LINEAR)
+                    inv_a = np.where(a_w > 0, 255.0 / np.maximum(a_w.astype(np.float32), 1.0), 0.0)[:, :, None]
+                    rgb_s = np.clip(out_fr.astype(np.float32) * inv_a, 0, 255).astype(np.uint8)
+                    out_fr = np.dstack([rgb_s, a_w])
+                elif render_mode in ("raw_over_target", "diff") and fr_r is not None:
                     rgb_r, m_r = extract_rgb_and_mask(
                         fr_r, mask_mode=mask_mode, target_size=(result.width, result.height),
                         flip_h=result.flip_ref_h, flip_v=result.flip_ref_v,
@@ -1310,6 +1343,11 @@ def render_result_video(
                         out_fr = np.clip(warped_r * alpha + fr_t * (1.0 - alpha), 0, 255).astype(np.uint8)
                 else:
                     out_fr = apply_transform_2d_frame(fr_t, px, py, sc, interp=cv2.INTER_CUBIC)
+                    if keep_alpha and a_t is not None:
+                        a_w = apply_transform_2d_frame(a_t, px, py, sc, interp=cv2.INTER_LINEAR)
+                        inv_a = np.where(a_w > 0, 255.0 / np.maximum(a_w.astype(np.float32), 1.0), 0.0)[:, :, None]
+                        rgb_s = np.clip(out_fr.astype(np.float32) * inv_a, 0, 255).astype(np.uint8)
+                        out_fr = np.dstack([rgb_s, a_w])
 
             exporter.write(out_fr)
             if progress_cb and ((i + 1) % 15 == 0 or i + 1 == n):

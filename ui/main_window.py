@@ -41,6 +41,11 @@ from core.ae_export import (
     save_ae_jsx,
     save_ae_txt,
 )
+from core.alpha_edges import (
+    ALPHA_EDGE_MODES,
+    apply_alpha_edge_mitigation,
+    apply_directional_bgr_feather,
+)
 from core.auto_tune import compute_auto_conf_threshold, format_auto_summary
 from core.engines import (
     JobConfig,
@@ -60,6 +65,7 @@ from core.video_io import (
     clear_frame_cache,
     detect_reference_mask_mode,
     extract_rgb_and_mask,
+    has_alpha_channel,
     is_packed_thumbnail,
     looks_like_reference_video,
     probe_video,
@@ -97,7 +103,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app_dir: str):
         super().__init__()
         self.app_dir = app_dir
-        self.setWindowTitle("Coach Stabilizer Suite v1.19 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
+        self.setWindowTitle("Coach Stabilizer Suite v1.20 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
         self.resize(1420, 860)
         self.setStyleSheet(DARK_QSS)
         self.setAcceptDrops(True)
@@ -116,6 +122,7 @@ class MainWindow(QMainWindow):
         self._updating_sync_programmatically: bool = False
         self._detected_ref_mask: str = "auto_black"
         self._detected_ref_mask_desc: str = ""
+        self._target_has_alpha: bool = False
         self._last_live_preview: Optional[tuple] = None
 
         self.play_timer = QTimer(self)
@@ -268,6 +275,22 @@ class MainWindow(QMainWindow):
         self.cmb_smooth_quick.setCurrentIndex(self.cmb_smooth_quick.findData("auto"))
         self.cmb_smooth_quick.currentIndexChanged.connect(self._on_quick_smooth_changed)
         f_mode.addRow("Smoothing:", self.cmb_smooth_quick)
+
+        self.cmb_alpha_edge = QComboBox()
+        self.cmb_alpha_edge.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_alpha_edge.setMinimumContentsLength(20)
+        for k, lbl in ALPHA_EDGE_MODES.items():
+            self.cmb_alpha_edge.addItem(lbl, k)
+        self.cmb_alpha_edge.setCurrentIndex(self.cmb_alpha_edge.findData("off"))
+        self.cmb_alpha_edge.setToolTip(
+            "Only applies to target videos with a native alpha channel (e.g. .mov ProRes 4444).\n"
+            "• Off: keeps 1:1 reference framing.\n"
+            "• Option 1 (Feather): softens clipped borders via dynamic AE Linear Wipe (.jsx) & video render.\n"
+            "• Option 2 (Cover): smoothly zooms in just enough to push clipped borders off-canvas (works in .txt, .jsx & render)."
+        )
+        self.cmb_alpha_edge.currentIndexChanged.connect(self._on_alpha_edge_changed)
+        self.lbl_alpha_edge = QLabel("Alpha .mov edge:")
+        f_mode.addRow(self.lbl_alpha_edge, self.cmb_alpha_edge)
 
         self.chk_auto_sync = QCheckBox("Auto-Sync offset when processing")
         self.chk_auto_sync.setChecked(True)
@@ -850,6 +873,29 @@ class MainWindow(QMainWindow):
         is_custom = self.cmb_smooth.currentData() == "custom"
         self.w_custom_smooth.setVisible(is_custom)
 
+    def _on_alpha_edge_changed(self):
+        if self.current_result is None or self.active_worker is not None:
+            return
+        mode = self.cmb_alpha_edge.currentData()
+        vpath = self.current_result.video_target_path
+        if mode != "off" and (not vpath or not os.path.exists(vpath) or not has_alpha_channel(vpath)):
+            self._log("Alpha edge mode applies only to target videos with a native alpha channel (.mov / alpha .webm).")
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if mode != "off" and self.current_result.alpha_edge_cache is None:
+                self.lbl_status.setText("Scanning alpha borders...")
+                QApplication.processEvents()
+            apply_alpha_edge_mitigation(
+                self.current_result,
+                mode=mode,
+                cuts=(None if self.chk_respect_cuts.isChecked() else []),
+                log_cb=self._log,
+            )
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._load_result_into_editor(self.current_result)
+
     def _on_auto_conf_toggled(self, checked: bool):
         self.dsp_conf.setEnabled(not checked)
         if checked and self.current_result is not None and len(self.current_result.confidences) > 0:
@@ -914,10 +960,12 @@ class MainWindow(QMainWindow):
         self.ed_target.setText(p)
         try:
             self.meta_target = probe_video(p)
+            self._target_has_alpha = has_alpha_channel(p)
             self._reset_sync_for_new_pair()
+            a_msg = ", native alpha" if self._target_has_alpha else ""
             self._log(
                 f"Target loaded: {os.path.basename(p)} "
-                f"({self.meta_target.width}x{self.meta_target.height} @ {self.meta_target.fps:.2f} fps, {self.meta_target.frame_count} frames)"
+                f"({self.meta_target.width}x{self.meta_target.height} @ {self.meta_target.fps:.2f} fps, {self.meta_target.frame_count} frames{a_msg})"
             )
             self.timeline.set_data(max(1, self.meta_target.frame_count), None, self.dsp_conf.value())
             self.spn_cur_frame.setMaximum(max(0, self.meta_target.frame_count - 1))
@@ -990,7 +1038,8 @@ class MainWindow(QMainWindow):
     def _update_auto_info(self):
         parts = []
         if self.meta_target:
-            parts.append(f"HD: {self.meta_target.width}×{self.meta_target.height} ({self.meta_target.frame_count}F)")
+            a_tag = ", native alpha" if self._target_has_alpha else ""
+            parts.append(f"HD: {self.meta_target.width}×{self.meta_target.height} ({self.meta_target.frame_count}F{a_tag})")
         if self.meta_ref:
             short_lbl = {
                 "packed_2_3": "2/3+1/3",
@@ -1045,6 +1094,7 @@ class MainWindow(QMainWindow):
             (self.cmb_mask, "auto"),
             (self.cmb_smooth_quick, "auto"),
             (self.cmb_smooth, "auto"),
+            (self.cmb_alpha_edge, "off"),
             (self.cmb_median, 0),
             (self.cmb_savgol, 0),
             (self.cmb_noraw, "floor"),
@@ -1117,6 +1167,7 @@ class MainWindow(QMainWindow):
             savgol_win=self.cmb_savgol.currentData(),
             respect_cuts=self.chk_respect_cuts.isChecked(),
             auto_repair_bad=self.chk_autorepair.isChecked(),
+            alpha_edge_mode=self.cmb_alpha_edge.currentData(),
             ae_lang=self.cmb_ae_lang.currentData(),
             use_nvenc=self.chk_nvenc.isChecked(),
         )
@@ -1281,6 +1332,7 @@ class MainWindow(QMainWindow):
             if n_copy > 0:
                 self.current_result.raw_data[s : s + n_copy] = res.raw_data[:n_copy]
                 self.current_result.data[s : s + n_copy] = res.data[:n_copy]
+                self.current_result.pre_edge_data = None
                 self.current_result.confidences[s : s + n_copy] = res.confidences[:n_copy]
                 if self.current_result.pivots is not None and res.pivots is not None:
                     self.current_result.pivots[s : s + n_copy] = res.pivots[:n_copy]
@@ -1315,6 +1367,11 @@ class MainWindow(QMainWindow):
     def _load_result_into_editor(self, res: TrackResult):
         self.current_result = res
         self.chk_ae_neg_x.setChecked(bool(res.flip_x_scale))
+        idx_ae = self.cmb_alpha_edge.findData(getattr(res, "alpha_edge_mode", "off"))
+        if idx_ae >= 0 and self.cmb_alpha_edge.currentIndex() != idx_ae:
+            self.cmb_alpha_edge.blockSignals(True)
+            self.cmb_alpha_edge.setCurrentIndex(idx_ae)
+            self.cmb_alpha_edge.blockSignals(False)
         eff_thr = self.dsp_conf.value()
         if res.auto_info and "conf_threshold" in res.auto_info:
             eff_thr = float(res.auto_info["conf_threshold"])
@@ -1334,12 +1391,20 @@ class MainWindow(QMainWindow):
         tc = self._format_tc(res.start_frame_ae, res.fps)
         bad_count = int(np.sum(res.confidences < eff_thr)) if len(res.confidences) else 0
         summary = format_auto_summary(res.auto_info)
+        edge_sum = str((res.auto_info or {}).get("alpha_edge_summary", "") or "")
         hint = (
             f"Paste in AE at frame {res.start_frame_ae} ({tc} @ {res.fps:.2f} fps) | "
             f"{res.num_frames} frames | {bad_count} low-conf (<{eff_thr:.2f})"
         )
+        if edge_sum:
+            hint += f" | {edge_sum}"
         self.lbl_ae_hint.setText(hint)
-        self.lbl_ae_hint.setToolTip(f"Auto-calibration: {summary}" if summary else "")
+        tip_parts = []
+        if summary:
+            tip_parts.append(f"Auto-calibration: {summary}")
+        if edge_sum:
+            tip_parts.append(edge_sum)
+        self.lbl_ae_hint.setToolTip("\n".join(tip_parts))
         self.lbl_status.setText(f"Ready: {res.num_frames} frames ({res.mode_name})")
         self._refresh_preview_current_frame()
 
@@ -1485,15 +1550,23 @@ class MainWindow(QMainWindow):
                 if res.visibilities is not None and idx_rel < len(res.visibilities):
                     vis_txt = f" | Vis: {res.visibilities[idx_rel] * 100:.0f}%"
                 hud += f" | Corner Pin 3D | ZNCC: {cf:.3f}{vis_txt}"
+            a_mode = getattr(res, "alpha_edge_mode", "off")
+            if a_mode == "feather":
+                hud += " | Alpha: Feather"
+            elif a_mode == "cover":
+                hud += " | Alpha: Cover"
 
         def _warp_target_stabilized() -> np.ndarray:
             if not has_kf:
                 return f_t
+            src_img = f_t
+            if getattr(res, "edge_feather", None) is not None and idx_rel < len(res.edge_feather):
+                src_img = apply_directional_bgr_feather(src_img, res.edge_feather[idx_rel])
             if res.kind == "corner_pin_3d":
                 H = corners_to_homography(res.data[idx_rel], w, h)
-                return cv2.warpPerspective(f_t, H, (w, h), flags=cv2.INTER_LINEAR)
+                return cv2.warpPerspective(src_img, H, (w, h), flags=cv2.INTER_LINEAR)
             px, py, sc = res.data[idx_rel]
-            return apply_transform_2d_frame(f_t, px, py, sc)
+            return apply_transform_2d_frame(src_img, px, py, sc)
 
         out = f_t
         if view_mode == "mask_check" and mask_r is not None:
@@ -1569,6 +1642,14 @@ class MainWindow(QMainWindow):
         fix_txt = f" | {fixed} repaired" if fixed > 0 else ""
         sum_txt = f" — {summary}" if summary else ""
         self._log(f"Smoothing '{preset_key}' recalculated from raw{fix_txt}{cut_txt}{sum_txt}.")
+        a_mode = self.cmb_alpha_edge.currentData()
+        if a_mode and a_mode != "off":
+            apply_alpha_edge_mitigation(
+                self.current_result,
+                mode=a_mode,
+                cuts=(None if self.chk_respect_cuts.isChecked() else []),
+                log_cb=self._log,
+            )
         self._load_result_into_editor(self.current_result)
 
     def _repair_bad_frames_live(self):

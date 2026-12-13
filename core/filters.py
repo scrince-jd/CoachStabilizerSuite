@@ -1107,6 +1107,13 @@ def apply_postprocess(
     Devuelve (cortes_detectados, frames_reparados).
     """
     base = result.raw_data.copy() if from_raw else result.data.copy()
+    if from_raw:
+        if hasattr(result, "pre_edge_data"):
+            result.pre_edge_data = None
+        if hasattr(result, "edge_feather"):
+            result.edge_feather = None
+        if hasattr(result, "alpha_edge_mode"):
+            result.alpha_edge_mode = "off"
     n = base.shape[0]
     if n < 2:
         result.data = base
