@@ -3122,8 +3122,6 @@ def run_gn_homography(
     prev_occ_locked = False
     prev_dh_locked = False
     precision_cooldown = 0
-    prev_roi_bgr: Optional[np.ndarray] = None
-    prev_roi_std: float = -1.0
     sift_calls = 0
     sift_edge_hits = 0
     sift_skipped = 0
@@ -3178,8 +3176,6 @@ def run_gn_homography(
                 prev_occ_locked = False
                 prev_dh_locked = False
                 precision_cooldown = 0
-                prev_roi_bgr = None
-                prev_roi_std = -1.0
             else:
                 piv_w = (float(xs.mean()), float(ys.mean()))
                 p_ref = Sr_inv @ np.array([piv_w[0], piv_w[1], 1.0], dtype=np.float64)
@@ -3207,21 +3203,8 @@ def run_gn_homography(
                         dp_pr, dls_pr, dg_pr = _step_metrics_hd(H_prev, H_prev2, piv)
                         motion_stress = (dp_pr > 14.0) or (dls_pr > 0.015) or (dg_pr > 0.6e-4)
 
-                    # Detect sudden lighting / color / shadow shift inside the coach ROI (~0.05 ms)
-                    light_stress = False
-                    crop_ls, _, _ = _blur_hd_roi(hd_proc, Sr @ H_prev, xs, ys, is_color=True, sigma=0.0, margin=8)
-                    if crop_ls is not None and crop_ls.size >= 150:
-                        c_sm = crop_ls[::4, ::4]
-                        cur_bgr = c_sm.reshape(-1, 3).mean(axis=0).astype(np.float64)
-                        cur_std = float(c_sm.std())
-                        if prev_roi_bgr is not None:
-                            if float(np.max(np.abs(cur_bgr - prev_roi_bgr))) >= 10.0 or abs(cur_std - prev_roi_std) >= 7.0:
-                                light_stress = True
-                        prev_roi_bgr = cur_bgr
-                        prev_roi_std = cur_std
-
-                    if motion_stress or light_stress or prev_dh_locked or prev_occ_locked or prev_lv_locked:
-                        precision_cooldown = max(precision_cooldown, 3)
+                    if motion_stress or prev_dh_locked or prev_occ_locked or prev_lv_locked:
+                        precision_cooldown = max(precision_cooldown, 2)
                     in_precision = precision_cooldown > 0
 
                     prev_ok_vel = (
@@ -3262,9 +3245,9 @@ def run_gn_homography(
                     steady_dim = (sift_fail_streak >= 2 and len(conf_list) >= 2 and 0.58 <= conf_list[-1] < 0.82)
                     if not prev_lv_locked:
                         cc, Hn, vv = _refine_pair(
-                            hd_proc, ref_w, mk_w, H_guess, wide_margin=(100 if in_precision else 80), skip_coarse=can_skip,
+                            hd_proc, ref_w, mk_w, H_guess, wide_margin=(96 if in_precision else 80), skip_coarse=can_skip,
                             frame_idx=i, piv_ref_w=piv_w, allow_ps_restart=(not steady_dim) or in_precision,
-                            prev_cc=prev_cc_val, force_both=in_precision,
+                            prev_cc=prev_cc_val, force_both=False,
                         )
                         if Hn is not None and cc > best_cc:
                             best_cc, H_sel, best_vis = cc, Hn, vv
@@ -3278,7 +3261,7 @@ def run_gn_homography(
                         # Automatic Precision Mode (v1.19): on fast zooms, jumps, color shifts, shadows, or dips,
                         # verify full-mask Edge-ZNCC and run multi-seed full-DOF search in BOTH Y & RGB when needed.
                         trigger_precision = (
-                            (cc_dip or geom_jump or (in_precision and best_cc < min(0.95, run_med_cc - 0.015)))
+                            (cc_dip or geom_jump or (in_precision and best_cc < min(0.94, run_med_cc - 0.02)))
                             and not (steady_dim and not geom_jump and abs(best_cc - prev_cc_val) < 0.03)
                         )
                         if trigger_precision:
@@ -3288,7 +3271,6 @@ def run_gn_homography(
                                 H_sel is not None
                                 and (not geom_jump)
                                 and (not motion_stress)
-                                and (not light_stress)
                                 and (not sudden_drop)
                                 and best_ez >= 0.65
                                 and abs(best_cc - prev_cc_val) < 0.025
