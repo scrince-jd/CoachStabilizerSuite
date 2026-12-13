@@ -8,7 +8,6 @@ CoachStabilizerSuite/
 ├── requirements.txt               # Core dependencies and optional CUDA/YOLO notes
 ├── install_dependencies.bat       # Interactive Windows installer
 ├── CHANGELOG.md                   # Changelog and quick user guide
-├── presets/                       # User-saved presets (user_presets.json)
 ├── docs/                          # Context documentation (this folder)
 ├── core/                          # Pure logic (no Qt/GUI dependencies)
 │   ├── __init__.py
@@ -18,8 +17,7 @@ CoachStabilizerSuite/
 │   ├── glow.py                    # Radial FWHM glow width measurement for JD Next
 │   ├── filters.py                 # Median, Savitzky-Golay, cut detection, and interpolation
 │   ├── ae_export.py               # TrackResult, TXT export/parse (EN 8.0 default / ES 9.0), and JSX generator
-│   ├── engines.py                 # JobConfig, 5 tracking/stabilization engines, and renderer
-│   └── presets.py                 # Default presets and JSON persistence
+│   └── engines.py                 # JobConfig, tracking/stabilization engines, and renderer
 └── ui/                            # PySide6 graphical layer
     ├── __init__.py
     ├── theme.py                   # Dark stylesheet (DARK_QSS)

@@ -1,4 +1,4 @@
-# Coach Stabilizer Suite (`v1.17`)
+# Coach Stabilizer Suite (`v1.18`)
 
 A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **pixel-perfect 2D/3D/AI-Pose stabilization, tracking, and motion copying** of dancers (*coaches*) in **Just Dance / JD Next** editing workflows, with direct keyframe export for **Adobe After Effects** (English 8.0, Spanish 9.0, and language-independent `.jsx` ExtendScript) and video rendering via **FFmpeg / NVIDIA NVENC**.
 
@@ -8,6 +8,7 @@ A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **p
 
 - **Smart Auto-Stabilization (`stabilize_auto`):** automatically picks the simplest geometric model needed (`Pure 2D`, `Similarity`, `Affine`, or `Full 3D / Homography`) by validating real Edge-ZNCC gain on cached peak frames, with automatic camera-cut detection, adaptive confidence thresholding, and noise-calibrated smoothing.
 - **Automatic Visual Sync:** finds the exact frame offset between a finished HD video and its reference (no audio required), with `±1 F` fine-tuning and a live Magenta/Green overlay view.
+- **Zero-Preset Full-Auto Workflow (`v1.18`):** drop **2 videos** (Target + Reference — packed thumbnail, RAW, black/chroma, or `.mov` alpha + static `.webm`) for pixel-perfect auto-calibrated 2D/3D, or drop **1 video** alone for automatic No-RAW (AI Pose + Glow + Native Alpha). One **Reset Auto** button restores full automatic defaults at any time.
 - **Automatic Reference Mask, Inverted Alpha & Live Preview (`v1.17`):** automatically detects packed `2/3+1/3`, native `.mov` alpha, chroma green/cyan, or black-background references (plus automatic **inverted-mask stabilization** when stabilizing an alpha `.mov` cutout onto a static full-scene `.webm`), reports NVIDIA NVENC vs. PyTorch CUDA status clearly, and supports switching all 6 preview modes and Reference Opacity **live during processing**.
 - **Robust Against Heavy VFX & Hard Transitions:**
   - **Glitch & chromatic-aberration-proof auto-classification (`v1.16`):** excludes transient RGB-split/horizontal-scanline glitches and IRLS dips from `stabilize_auto` camera-model selection so pure 2D maps are never promoted to fake Affine/3D shear.
@@ -16,7 +17,7 @@ A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **p
   - **Foreground VFX & shadows (`v1.11`):** Tukey biweight IRLS refinement and native-DOF sequential re-refinement to reject flames, neon ribbons, dust, and partial shadows.
   - **Short 3D/rotation segments & distant fly-ins (`v1.13`):** detects brief sustained rolls/3D motion (`<1%` of runtime), partial border entries/exits, and extreme zoom fly-ins (`<=16x`).
 - **No-RAW Stabilization (`stabilize_2d_noraw`, `v1.12`):** combines **YOLOv8-Pose** multi-coach tracking and radial *glow* FWHM thickness measurement with native alpha reading (`ProRes 4444`, `VP9 yuva420p`, `RGBA/BGRA`), floor/hip anchoring, silhouette cut reconciliation, and FPS resampling (`--fps 25`).
-- **Desktop Mini-Editor (`PySide6`):** dark-themed preview canvas, scrubbable timeline, interactive confidence graph, `[In-Out]` range repair/interpolation, AE `.txt` importer/cleaner, presets, and batch task queue.
+- **Desktop Mini-Editor (`PySide6`):** dark-themed preview canvas with 6 live view modes, scrubbable timeline, interactive confidence graph, `[In-Out]` range repair/interpolation, AE `.txt` importer/cleaner, one-click `Reset Auto`, and batch task queue.
 - **Ready for After Effects & Video Rendering:**
   - Clipboard / `.txt` export: **English (`AE 8.0 — Corner Pin`)** by default and **Spanish (`AE 9.0 — Posicionar bordes`)** selectable via GUI or `--lang es`, plus negative X scale support for mirrored RAW footage.
   - `.jsx` ExtendScript export using internal `matchNames` (100% language-independent in After Effects).
@@ -57,7 +58,7 @@ py -m pip install -r requirements.txt
 py main.py
 ```
 
-Drag and drop your finished HD video and reference video (e.g. a packed `640x540` thumbnail or RAW video), then click **Stabilize / Process**.
+Drag and drop 1 video (Auto No-RAW) or 2 videos (Target + Reference), then click **Stabilize / Process** — everything is detected and calibrated automatically.
 
 ### Command-Line Interface (CLI)
 
@@ -67,10 +68,10 @@ Drag and drop your finished HD video and reference video (e.g. a packed `640x540
 py main.py --target "video.hd.webm" --ref "video.thumbnail.webm" --render --name MyMap_stabilized
 ```
 
-**No-RAW stabilization (AI Pose + native alpha, deduplicating 30 fps to 25 fps):**
+**No-RAW stabilization (automatic when `--ref` is omitted; deduplicating 30 fps to 25 fps):**
 
 ```powershell
-py main.py --target "coach_alpha.mov" --mode stabilize_2d_noraw --fps 25 --render
+py main.py --target "coach_alpha.mov" --fps 25 --render
 ```
 
 **Export keyframes for Spanish After Effects (9.0):**
@@ -119,7 +120,6 @@ CoachStabilizerSuite/
 │   ├── hardware.py              # CPU, CUDA, and NVENC detection
 │   ├── noraw.py                 # No-RAW engine (YOLOv8-Pose, native alpha, cut align)
 │   ├── precise.py               # GN-IC aligners (IRLS, dark/halo, low-vis, partial occ)
-│   ├── presets.py               # Built-in configuration presets
 │   ├── sync.py                  # Automatic visual sync engine
 │   └── video_io.py              # Video I/O, masks, and packed WebM decoding
 ├── ui/
@@ -135,7 +135,7 @@ CoachStabilizerSuite/
 
 ## Version History & Documentation
 
-- **Full Changelog (`v1.2` → `v1.17`):** see [`CHANGELOG.md`](CHANGELOG.md).
+- **Full Changelog (`v1.2` → `v1.18`):** see [`CHANGELOG.md`](CHANGELOG.md).
 - **Technical Documentation (`docs/`):**
   - [`docs/README.md`](docs/README.md) — Documentation index
   - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Module architecture and data flow

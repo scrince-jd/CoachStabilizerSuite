@@ -248,6 +248,12 @@ def run_job(
     log_cb: Optional[Callable[[str], None]] = None,
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> TrackResult:
+    # Auto mode without a reference video automatically switches to No-RAW (AI Pose + Glow / Native Alpha)
+    if cfg.mode == "stabilize_auto" and (not cfg.video_ref or not os.path.exists(cfg.video_ref)):
+        cfg = replace(cfg, mode="stabilize_2d_noraw", auto_sync=False)
+        if log_cb:
+            log_cb("Auto mode: no reference video provided — automatically switching to No-RAW (AI Pose + Glow / Native Alpha).")
+
     # Detect inverted-mask stabilization: target is a cutout/alpha video (e.g. COACH_ALPHA.mov)
     # while reference is a full-scene static video (.webm without mask). Track via target's mask
     # and invert the resulting transform back onto the target video.

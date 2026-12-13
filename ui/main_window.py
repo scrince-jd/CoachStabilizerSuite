@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -55,7 +54,6 @@ from core.filters import (
     interpolate_range,
 )
 from core.hardware import detect_hardware
-from core.presets import PresetManager
 from core.video_io import (
     MASK_MODES,
     VideoMeta,
@@ -77,12 +75,12 @@ VIDEO_FILTER = "Videos (*.mp4 *.webm *.mov *.mkv *.avi);;All Files (*.*)"
 VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv", ".avi")
 
 MODE_ITEMS = [
-    ("stabilize_auto", "Auto: Thumbnail / Ref (detects 2D or 3D)"),
+    ("stabilize_auto", "Auto (Recommended — 2D / 3D / Alpha / No-RAW)"),
     ("stabilize_3d", "Stabilize 3D (Force Corner Pin)"),
     ("stabilize_affine", "Stabilize Affine (No 3D perspective)"),
     ("stabilize_2d_ref", "Stabilize 2D (Force Position + Scale)"),
     ("copy_2d", "Copy 2D motion (RAW over Target)"),
-    ("stabilize_2d_noraw", "Stabilize without RAW (JD Next Glow / AI Pose)"),
+    ("stabilize_2d_noraw", "Stabilize without RAW (Force AI Pose / Glow)"),
 ]
 
 VIEW_MODES = [
@@ -99,13 +97,12 @@ class MainWindow(QMainWindow):
     def __init__(self, app_dir: str):
         super().__init__()
         self.app_dir = app_dir
-        self.setWindowTitle("Coach Stabilizer Suite v1.17 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
+        self.setWindowTitle("Coach Stabilizer Suite v1.18 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
         self.resize(1420, 860)
         self.setStyleSheet(DARK_QSS)
         self.setAcceptDrops(True)
 
         self.hw = detect_hardware()
-        self.preset_mgr = PresetManager(os.path.join(app_dir, "presets"))
 
         self.meta_target: Optional[VideoMeta] = None
         self.meta_ref: Optional[VideoMeta] = None
@@ -126,11 +123,10 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._setup_shortcuts()
-        self._load_presets_combo()
         self._update_mode_ui()
         self._update_smooth_ui()
         self._log(f"Detected hardware: {self.hw.summary()}")
-        self._log("Tip: drag and drop the HD video and thumbnail into the window and click 'Stabilize / Process'.")
+        self._log("Tip: drag and drop 1 video (Auto No-RAW) or 2 videos (Target + Ref) and click 'Stabilize / Process'.")
 
     # -------------------- Drag & Drop --------------------
 
@@ -165,11 +161,12 @@ class MainWindow(QMainWindow):
         else:
             p = paths[0]
             nl = os.path.basename(p).lower()
-            looks_ref = ("thumb" in nl) or ("raw" in nl) or looks_like_reference_video(p)
-            if looks_ref:
-                self._load_ref_path(p)
-            elif not self.ed_target.text().strip():
-                self._load_target_path(p)
+            is_thumb = is_packed_thumbnail(p) or ("thumb" in nl) or ("raw" in nl)
+            if not self.ed_target.text().strip():
+                if is_thumb:
+                    self._load_ref_path(p)
+                else:
+                    self._load_target_path(p)
             else:
                 self._load_ref_path(p)
         event.acceptProposedAction()
@@ -204,22 +201,10 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self.hw_badge)
         top_bar.addStretch(1)
 
-        top_bar.addWidget(QLabel("Preset:"))
-        self.preset_combo = QComboBox()
-        self.preset_combo.setMinimumWidth(260)
-        top_bar.addWidget(self.preset_combo)
-
-        btn_load_p = QPushButton("Load")
-        btn_load_p.clicked.connect(self._apply_selected_preset)
-        top_bar.addWidget(btn_load_p)
-
-        btn_save_p = QPushButton("Save...")
-        btn_save_p.clicked.connect(self._save_current_preset)
-        top_bar.addWidget(btn_save_p)
-
-        btn_del_p = QPushButton("Delete")
-        btn_del_p.clicked.connect(self._delete_selected_preset)
-        top_bar.addWidget(btn_del_p)
+        btn_reset_auto = QPushButton("Reset Auto")
+        btn_reset_auto.setToolTip("Restore all settings to full automatic mode.")
+        btn_reset_auto.clicked.connect(self._reset_to_auto)
+        top_bar.addWidget(btn_reset_auto)
 
         btn_import_txt = QPushButton("Import .TXT")
         btn_import_txt.clicked.connect(self._import_ae_txt)
@@ -251,10 +236,11 @@ class MainWindow(QMainWindow):
         f_files.addLayout(self._file_row("Target:", self.ed_target, self._browse_target))
 
         self.ed_ref = QLineEdit()
-        self.ed_ref.setPlaceholderText("Reference Video (Packed Thumbnail / RAW)")
+        self.ed_ref.setPlaceholderText("Reference Video (Optional — Thumbnail / RAW / Static .webm)")
+        self.ed_ref.textChanged.connect(self._on_ref_text_changed)
         f_files.addLayout(self._file_row("Thumb / Ref:", self.ed_ref, self._browse_ref))
 
-        self.lbl_auto_info = QLabel("Load both videos: mask and sync offset are detected automatically.")
+        self.lbl_auto_info = QLabel("Everything is automatic: drop 1 video (No-RAW) or 2 videos (Target + Ref).")
         self.lbl_auto_info.setWordWrap(True)
         self.lbl_auto_info.setStyleSheet("color: #8c96a8; font-size: 11px;")
         f_files.addWidget(self.lbl_auto_info)
@@ -911,6 +897,7 @@ class MainWindow(QMainWindow):
 
         self.chk_ae_neg_x.setVisible(mode == "copy_2d")
         self.chk_ae_neg_x.setChecked(self.chk_flip_h.isChecked() if mode == "copy_2d" else False)
+        self._update_auto_info()
         self._refresh_preview_current_frame()
 
     def _on_flip_changed(self):
@@ -953,6 +940,14 @@ class MainWindow(QMainWindow):
     def _on_mask_mode_changed(self):
         self._update_auto_info()
         self._refresh_preview_current_frame()
+
+    def _on_ref_text_changed(self, txt: str):
+        if not txt.strip() and self.meta_ref is not None:
+            self.meta_ref = None
+            self._detected_ref_mask = "auto_black"
+            self._detected_ref_mask_desc = ""
+            self._update_auto_info()
+            self._refresh_preview_current_frame()
 
     def _load_ref_path(self, p: str):
         self.ed_ref.setText(p)
@@ -1020,12 +1015,18 @@ class MainWindow(QMainWindow):
             else:
                 mask_tag = f"Auto→{tag}" if self.cmb_mask.currentData() == "auto" else tag
             parts.append(f"Ref: {self.meta_ref.width}×{self.meta_ref.height} ({self.meta_ref.frame_count}F, {mask_tag})")
+        if self.meta_target and not self.meta_ref:
+            if self.cmb_mode.currentData() == "stabilize_auto":
+                parts.append("Auto → No-RAW (add Ref for pixel-perfect 2D/3D)")
         if self.meta_target and self.meta_ref and abs(self.meta_target.fps - self.meta_ref.fps) < 0.1:
             df = self.meta_target.frame_count - self.meta_ref.frame_count
             parts.append(f"Δ={df:+d}F")
         if parts:
             self.lbl_auto_info.setText("  |  ".join(parts))
             self.lbl_auto_info.setStyleSheet("color: #7ee787; font-size: 11px;")
+        else:
+            self.lbl_auto_info.setText("Everything is automatic: drop 1 video (No-RAW) or 2 videos (Target + Ref).")
+            self.lbl_auto_info.setStyleSheet("color: #8c96a8; font-size: 11px;")
 
     def _browse_ext_mask(self):
         p, _ = QFileDialog.getOpenFileName(self, "Select Mask Video", "", VIDEO_FILTER)
@@ -1036,118 +1037,61 @@ class MainWindow(QMainWindow):
                 self.cmb_mask.setCurrentIndex(idx)
             self._refresh_preview_current_frame()
 
-    # -------------------- Presets --------------------
+    # -------------------- Reset Auto --------------------
 
-    def _load_presets_combo(self):
-        self.preset_combo.clear()
-        for name in self.preset_mgr.load_all().keys():
-            self.preset_combo.addItem(name)
-
-    def _collect_preset_dict(self) -> dict:
-        return {
-            "mode": self.cmb_mode.currentData(),
-            "mask_mode": self.cmb_mask.currentData(),
-            "auto_sync": self.chk_auto_sync.isChecked(),
-            "flip_ref_h": self.chk_flip_h.isChecked(),
-            "flip_ref_v": self.chk_flip_v.isChecked(),
-            "scale_min": self.dsp_smin.value(),
-            "scale_max": self.dsp_smax.value(),
-            "scale_step": self.dsp_sstep.value(),
-            "fine_res": self.dsp_fine_res.value(),
-            "search_margin": self.spn_margin.value(),
-            "fine_radius": self.spn_radius.value(),
-            "conf_threshold": self.dsp_conf.value(),
-            "auto_conf": self.chk_auto_conf.isChecked(),
-            "use_clahe": self.chk_clahe.isChecked(),
-            "color_zncc": self.chk_color_zncc.isChecked(),
-            "smooth_preset": self.cmb_smooth.currentData(),
-            "auto_repair_bad": self.chk_autorepair.isChecked(),
-            "median_win": self.cmb_median.currentData(),
-            "savgol_win": self.cmb_savgol.currentData(),
-            "ae_lang": self.cmb_ae_lang.currentData(),
-            "noraw_anchor": self.cmb_noraw.currentData(),
-            "noraw_scale_mode": self.cmb_noraw_scale.currentData(),
-            "respect_cuts": self.chk_respect_cuts.isChecked(),
-        }
-
-    def _apply_selected_preset(self):
-        name = self.preset_combo.currentText()
-        presets = self.preset_mgr.load_all()
-        if name not in presets:
-            return
-        d = presets[name]
-        for cmb, key in [
-            (self.cmb_mode, "mode"),
-            (self.cmb_mask, "mask_mode"),
-            (self.cmb_smooth, "smooth_preset"),
-            (self.cmb_median, "median_win"),
-            (self.cmb_savgol, "savgol_win"),
-            (self.cmb_ae_lang, "ae_lang"),
-            (self.cmb_noraw, "noraw_anchor"),
-            (self.cmb_noraw_scale, "noraw_scale_mode"),
+    def _reset_to_auto(self):
+        for cmb, val in [
+            (self.cmb_mode, "stabilize_auto"),
+            (self.cmb_mask, "auto"),
+            (self.cmb_smooth_quick, "auto"),
+            (self.cmb_smooth, "auto"),
+            (self.cmb_median, 0),
+            (self.cmb_savgol, 0),
+            (self.cmb_noraw, "floor"),
+            (self.cmb_noraw_scale, "hybrid"),
         ]:
-            if key in d:
-                idx = cmb.findData(d[key])
-                if idx >= 0:
-                    cmb.setCurrentIndex(idx)
-        for spn, key, cast in [
-            (self.dsp_smin, "scale_min", float),
-            (self.dsp_smax, "scale_max", float),
-            (self.dsp_sstep, "scale_step", float),
-            (self.dsp_fine_res, "fine_res", float),
-            (self.spn_margin, "search_margin", int),
-            (self.spn_radius, "fine_radius", int),
-            (self.dsp_conf, "conf_threshold", float),
-        ]:
-            if key in d:
-                spn.setValue(cast(d[key]))
-        if "auto_conf" in d:
-            self.chk_auto_conf.setChecked(bool(d["auto_conf"]))
-        if "auto_sync" in d:
-            self.chk_auto_sync.setChecked(bool(d["auto_sync"]))
-        if "use_clahe" in d:
-            self.chk_clahe.setChecked(bool(d["use_clahe"]))
-        if "color_zncc" in d:
-            self.chk_color_zncc.setChecked(bool(d["color_zncc"]))
-        if "auto_repair_bad" in d:
-            self.chk_autorepair.setChecked(bool(d["auto_repair_bad"]))
-        self.chk_flip_h.setChecked(bool(d.get("flip_ref_h", False)))
-        self.chk_flip_v.setChecked(bool(d.get("flip_ref_v", False)))
-        if "respect_cuts" in d:
-            self.chk_respect_cuts.setChecked(bool(d["respect_cuts"]))
-        self._log(f"Preset applied: {name}")
-
-    def _save_current_preset(self):
-        name, ok = QInputDialog.getText(self, "Save Preset", "Preset name:")
-        if ok and name.strip():
-            self.preset_mgr.save_preset(name.strip(), self._collect_preset_dict())
-            self._load_presets_combo()
-            idx = self.preset_combo.findText(name.strip())
+            idx = cmb.findData(val)
             if idx >= 0:
-                self.preset_combo.setCurrentIndex(idx)
-            self._log(f"Preset saved: {name.strip()}")
-
-    def _delete_selected_preset(self):
-        name = self.preset_combo.currentText()
-        if self.preset_mgr.delete_preset(name):
-            self._load_presets_combo()
-            self._log(f"Preset deleted: {name}")
-        else:
-            QMessageBox.information(self, "Preset", "Only user-saved presets can be deleted.")
+                cmb.setCurrentIndex(idx)
+        self.chk_auto_sync.setChecked(True)
+        self.chk_auto_conf.setChecked(True)
+        self.chk_color_zncc.setChecked(True)
+        self.chk_clahe.setChecked(False)
+        self.chk_flip_h.setChecked(False)
+        self.chk_flip_v.setChecked(False)
+        self.chk_autorepair.setChecked(True)
+        self.chk_respect_cuts.setChecked(True)
+        self.dsp_fine_res.setValue(0.50)
+        self.dsp_conf.setValue(0.45)
+        self.spn_black.setValue(15)
+        self.dsp_sync_anchor.setValue(20.0)
+        self.dsp_sync_range.setValue(20.0)
+        self.dsp_smin.setValue(0.88)
+        self.dsp_smax.setValue(1.02)
+        self.dsp_sstep.setValue(0.02)
+        self.spn_margin.setValue(900)
+        self.spn_radius.setValue(10)
+        self._update_mode_ui()
+        self._update_smooth_ui()
+        self._update_auto_info()
+        self._refresh_preview_current_frame()
+        self._log("Settings restored to full Auto mode.")
 
     # -------------------- Construcción de JobConfig --------------------
 
     def _build_job_config(self, frame_start: Optional[int] = None, frame_end: Optional[int] = None, allow_auto_sync: bool = True) -> JobConfig:
         fs = self.spn_fstart.value() if frame_start is None else frame_start
+        vr = self.ed_ref.text().strip()
+        sel_mask = self.cmb_mask.currentData()
         return JobConfig(
             mode=self.cmb_mode.currentData(),
             video_target=self.ed_target.text().strip(),
-            video_ref=self.ed_ref.text().strip(),
+            video_ref=vr,
             video_ext_mask=self.ed_ext_mask.text().strip(),
-            mask_mode=self._effective_mask_mode(),
+            mask_mode=("auto" if sel_mask == "auto" else sel_mask),
             flip_ref_h=self.chk_flip_h.isChecked(),
             flip_ref_v=self.chk_flip_v.isChecked(),
-            auto_sync=(allow_auto_sync and self.chk_auto_sync.isChecked() and fs == 0),
+            auto_sync=(allow_auto_sync and self.chk_auto_sync.isChecked() and fs == 0 and bool(vr)),
             sync_anchor_sec=self.dsp_sync_anchor.value(),
             sync_range_sec=self.dsp_sync_range.value(),
             start_target_sec=self.dsp_start_target.value(),
@@ -1181,7 +1125,10 @@ class MainWindow(QMainWindow):
         if not cfg.video_target or not os.path.exists(cfg.video_target):
             QMessageBox.warning(self, "Missing file", "Please select a Target Video (HD) first.")
             return False
-        if cfg.mode != "stabilize_2d_noraw" and (not cfg.video_ref or not os.path.exists(cfg.video_ref)):
+        if cfg.video_ref and not os.path.exists(cfg.video_ref):
+            QMessageBox.warning(self, "Missing file", "The selected Reference Video does not exist.")
+            return False
+        if cfg.mode not in ("stabilize_auto", "stabilize_2d_noraw") and not cfg.video_ref:
             QMessageBox.warning(self, "Missing file", "This mode requires a reference Thumbnail or RAW video.")
             return False
         return True
@@ -1208,8 +1155,9 @@ class MainWindow(QMainWindow):
         self._set_busy(True)
         self.progress_bar.setValue(0)
         self.lbl_status.setText("Detecting offset...")
+        sel_m = self.cmb_mask.currentData()
         w = SyncWorker(
-            vt, vr, self._effective_mask_mode(),
+            vt, vr, ("auto" if sel_m == "auto" else sel_m),
             self.dsp_sync_anchor.value(), self.dsp_sync_range.value(),
             self.chk_clahe.isChecked(),
             flip_ref_h=self.chk_flip_h.isChecked(),

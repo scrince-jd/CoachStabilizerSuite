@@ -17,14 +17,17 @@ def _run_cli(args) -> int:
     if not os.path.exists(target):
         print(f"ERROR: Target video does not exist: {target}", file=sys.stderr)
         return 1
-    if args.mode != "stabilize_2d_noraw" and (not ref or not os.path.exists(ref)):
+    if args.mode not in ("stabilize_auto", "stabilize_2d_noraw") and (not ref or not os.path.exists(ref)):
         print(f"ERROR: This mode requires a valid --ref video: {ref}", file=sys.stderr)
+        return 1
+    if ref and not os.path.exists(ref):
+        print(f"ERROR: Reference video does not exist: {ref}", file=sys.stderr)
         return 1
 
     mask_mode = args.mask
 
     meta_t = probe_video(target)
-    auto_sync = (args.offset_frames is None) and (args.mode != "stabilize_2d_noraw") and (not args.no_auto_sync)
+    auto_sync = (args.offset_frames is None) and bool(ref) and (args.mode != "stabilize_2d_noraw") and (not args.no_auto_sync)
     start_t = 0.0
     start_r = 0.0
     if args.offset_frames is not None:
@@ -108,7 +111,7 @@ def _run_cli(args) -> int:
 def main():
     if len(sys.argv) > 1:
         p = argparse.ArgumentParser(
-            description="Coach Stabilizer Suite v1.17 (launches the GUI when run without arguments)."
+            description="Coach Stabilizer Suite v1.18 (launches the GUI when run without arguments)."
         )
         p.add_argument("--target", required=True, help="Finished HD target video (.webm / .mp4 / .mov)")
         p.add_argument("--ref", default="", help="Packed thumbnail or RAW reference video")
