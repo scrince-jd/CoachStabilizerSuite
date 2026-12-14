@@ -1,4 +1,4 @@
-# Coach Stabilizer Suite (`v1.20`)
+# Coach Stabilizer Suite (`v1.21`)
 
 A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **pixel-perfect 2D/3D/AI-Pose stabilization, tracking, and motion copying** of dancers (*coaches*) in **Just Dance / JD Next** editing workflows, with direct keyframe export for **Adobe After Effects** (English 8.0, Spanish 9.0, and language-independent `.jsx` ExtendScript) and video rendering via **FFmpeg / NVIDIA NVENC**.
 
@@ -8,9 +8,10 @@ A Python desktop application (**PySide6 + OpenCV + SciPy**) and CLI tool for **p
 
 - **Smart Auto-Stabilization (`stabilize_auto`):** automatically picks the simplest geometric model needed (`Pure 2D`, `Similarity`, `Affine`, or `Full 3D / Homography`) by validating real Edge-ZNCC gain on cached peak frames, with automatic camera-cut detection, adaptive confidence thresholding, and noise-calibrated smoothing.
 - **Automatic Visual Sync:** finds the exact frame offset between a finished HD video and its reference (no audio required), with `±1 F` fine-tuning and a live Magenta/Green overlay view.
-- **Native-Alpha `.mov` Clipped-Border Mitigation (`v1.20`, `--alpha-edge`):** strictly for target videos with a native alpha channel (`ProRes 4444` `.mov` / alpha `.webm`), detects frames where half-body zooms or border entries pull a hard straight `.mov` border inside the canvas, letting you choose live (without re-tracking!) between:
-  - **Option 1 — Dynamic Edge Feather (`feather`):** automatically softens only the exposed cut border(s) via keyframed language-independent `ADBE Linear Wipe` effects inserted before `Corner Pin` / `Transform` in `.jsx` and matching directional alpha ramps in video rendering (with native ProRes 4444 `yuva444p10le` alpha export when rendering `.mov`).
-  - **Option 2 — Auto-Zoom Cover (`cover`):** computes a smooth, cut-respecting, opposite-border-anchored isotropic post-reframe (`H_out = C @ H`, keeping heads/hands safe) that pushes every clipped border flush off-canvas while leaving untouched sections 1:1 identical — works identically in `.txt`, `.jsx`, and rendered videos.
+- **Smart Hybrid & Native-Alpha / Cutout Clipped-Border Mitigation (`v1.21`, `--alpha-edge`):** strictly for native-alpha (`.mov` ProRes 4444 / alpha `.webm`) and cutout coach targets (e.g. black-background `CoAlpha` `.mp4`), detects frames where half-body zooms or border entries pull a hard straight border inside the canvas, letting you choose live (without re-tracking!) between:
+  - **Smart Hybrid (`hybrid` — Recommended):** uses **Auto-Zoom Cover** *only* on genuine side entries/exits (`Left`/`Right` full-body contact) and sustained half-body/leg zooms (`Bottom`, measured physically against the stabilized floor line via `cut_above_floor >= 8%` of full-body height so 1-pixel shoe grazes, flared hems, and raised hands never trigger abrupt zooms!), while seamlessly applying soft **Dynamic Edge Feather** (`ADBE Linear Wipe` in `.jsx` + render) to all minor edge brushes and any residual clipped edges.
+  - **Option 1 — Dynamic Edge Feather (`feather`):** softens all exposed cut borders via keyframed language-independent `ADBE Linear Wipe` effects inserted before `Corner Pin` / `Transform` in `.jsx` and matching adaptive directional alpha/BGR ramps in video rendering (preserving native ProRes 4444 `yuva444p10le` alpha when rendering `.mov`).
+  - **Option 2 — Full Auto-Zoom Cover (`cover`):** reframes every clipped border flush off-canvas via an isotropic cut-respecting post-transform (`H_out = C @ H`, works natively in `.txt`, `.jsx`, and render).
 - **Automatic Precision Mode & Edge-ZNCC Verification (`v1.19`):** automatically detects abrupt zooms, jumps, color shifts, shadows, or confidence dips in real time and engages a multi-seed full-DOF precision pass in both `Y` and `RGB` arbitrated by full-mask Color-Gradient Edge-ZNCC (blocking `dark_halo` / `partial_occ` / IRLS hijacks and preserving sharp zoom knees during smoothing).
 - **Zero-Preset Full-Auto Workflow (`v1.18`):** drop **2 videos** (Target + Reference — packed thumbnail, RAW, black/chroma, or `.mov` alpha + static `.webm`) for pixel-perfect auto-calibrated 2D/3D, or drop **1 video** alone for automatic No-RAW (AI Pose + Glow + Native Alpha). One **Reset Auto** button restores full automatic defaults at any time.
 - **Automatic Reference Mask, Inverted Alpha & Live Preview (`v1.17`):** automatically detects packed `2/3+1/3`, native `.mov` alpha, chroma green/cyan, or black-background references (plus automatic **inverted-mask stabilization** when stabilizing an alpha `.mov` cutout onto a static full-scene `.webm`), reports NVIDIA NVENC vs. PyTorch CUDA status clearly, and supports switching all 6 preview modes and Reference Opacity **live during processing**.
@@ -93,7 +94,7 @@ py main.py --target "video.hd.webm" --ref "video.thumbnail.webm" --lang es
 | `--mode` | Tracking / stabilization engine | `stabilize_auto` *(default)*, `stabilize_3d`, `stabilize_affine`, `stabilize_2d_ref`, `copy_2d`, `stabilize_2d_noraw` |
 | `--mask` | Reference mask format | `auto`, `packed_2_3`, `auto_black`, `chroma_green`, `chroma_cyan`, `external_alpha`, `mov_alpha` |
 | `--smooth` | Smoothing preset | `auto` *(default)*, `off`, `soft`, `balanced`, `strong`, `ultra` |
-| `--alpha-edge` | Clipped-border fix for native-alpha `.mov` targets | `off` *(default)*, `feather` *(Option 1)*, `cover` *(Option 2)* |
+| `--alpha-edge` | Clipped-border fix for alpha/cutout targets | `off` *(default)*, `hybrid` *(Smart Cover + Feather)*, `feather` *(Option 1)*, `cover` *(Option 2)* |
 | `--offset-frames` | Manual frame offset (`+` = target ahead) | Auto-sync when omitted |
 | `--conf` | Manual confidence threshold | Auto-calibrated when omitted |
 | `--fps` | Output FPS (`0` = native; e.g. `25` to deduplicate 30 fps `.mov`) | `0` |
@@ -141,7 +142,7 @@ CoachStabilizerSuite/
 
 ## Version History & Documentation
 
-- **Full Changelog (`v1.2` → `v1.20`):** see [`CHANGELOG.md`](CHANGELOG.md).
+- **Full Changelog (`v1.2` → `v1.21`):** see [`CHANGELOG.md`](CHANGELOG.md).
 - **Technical Documentation (`docs/`):**
   - [`docs/README.md`](docs/README.md) — Documentation index
   - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Module architecture and data flow

@@ -8,7 +8,11 @@ import cv2
 import numpy as np
 
 from .ae_export import TrackResult
-from .alpha_edges import apply_alpha_edge_mitigation, apply_directional_alpha_feather
+from .alpha_edges import (
+    apply_alpha_edge_mitigation,
+    apply_directional_alpha_feather,
+    apply_directional_bgr_feather,
+)
 from .auto_tune import format_auto_summary
 from .filters import (
     apply_postprocess,
@@ -88,7 +92,7 @@ class JobConfig:
     savgol_win: int = 0
     respect_cuts: bool = True
     auto_repair_bad: bool = True
-    alpha_edge_mode: str = "off"          # off | feather | cover (native-alpha targets only, v1.20)
+    alpha_edge_mode: str = "off"          # off | hybrid | feather | cover (alpha/cutout targets only, v1.21)
 
     # Exportación directa opcional (para cola de tareas)
     ae_lang: str = "en"
@@ -236,12 +240,15 @@ def _invert_track_result_to_target(
 
     res.width = W_t
     res.height = H_t
-    res.fps = fps_t
+    # Keep the tracked reference cadence (res.fps) when target & ref FPS differ (e.g. 30fps pulldown
+    # target vs 25fps reference), so timestamps t = i / res.fps stay 100% synced in AE, .jsx, and render.
+    if abs(float(res.fps or fps_t) - float(fps_t)) <= 0.05:
+        res.fps = fps_t
     res.video_target_path = orig_target
     res.video_ref_path = orig_ref
     res.start_target_sec = start_t_sec
     res.start_ref_sec = start_r_sec
-    res.start_frame_ae = int(round(start_t_sec * fps_t))
+    res.start_frame_ae = int(round(start_t_sec * float(res.fps)))
 
 
 def run_job(
@@ -257,9 +264,10 @@ def run_job(
         if log_cb:
             log_cb("Auto mode: no reference video provided — automatically switching to No-RAW (AI Pose + Glow / Native Alpha).")
 
-    # Detect inverted-mask stabilization: target is a cutout/alpha video (e.g. COACH_ALPHA.mov)
-    # while reference is a full-scene static video (.webm without mask). Track via target's mask
-    # and invert the resulting transform back onto the target video.
+    # Detect inverted-mask stabilization: target is a cutout/alpha video (e.g. COACH_ALPHA.mov
+    # or black-bg CoAlpha .mp4) while reference is a full-scene or burned-in-timecode video.
+    # Clean pure-black references without burned-in overlays (e.g. HotToGoALT) stay in direct
+    # mode so target outer glow rings do not clash against the reference's black background.
     orig_target = cfg.video_target
     orig_ref = cfg.video_ref
     inverted_mask_track = False
@@ -1208,7 +1216,7 @@ def render_result_video(
     )
     out_ext = os.path.splitext(out_path)[1].lower()
     keep_alpha = bool(alpha_t and render_mode == "stabilized" and out_ext in (".mov", ".webm"))
-    feather_sched = result.edge_feather if (alpha_t and result.edge_feather is not None) else None
+    feather_sched = result.edge_feather if result.edge_feather is not None else None
 
     exporter = VideoExporter(
         out_path,
@@ -1274,6 +1282,8 @@ def render_result_video(
                     if not ok_t:
                         break
                     src_pos += 1
+                    if feather_sched is not None and i < len(feather_sched):
+                        fr_t = apply_directional_bgr_feather(fr_t, feather_sched[i])
                 if cap_r is not None:
                     tgt_r = int(round((i / result.fps) * fps_r))
                     while ref_idx < tgt_r:

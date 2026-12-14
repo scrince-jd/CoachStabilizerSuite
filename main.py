@@ -112,7 +112,7 @@ def _run_cli(args) -> int:
 def main():
     if len(sys.argv) > 1:
         p = argparse.ArgumentParser(
-            description="Coach Stabilizer Suite v1.20 (launches the GUI when run without arguments)."
+            description="Coach Stabilizer Suite v1.21 (launches the GUI when run without arguments)."
         )
         p.add_argument("--target", required=True, help="Finished HD target video (.webm / .mp4 / .mov)")
         p.add_argument("--ref", default="", help="Packed thumbnail or RAW reference video")
@@ -147,8 +147,8 @@ def main():
         p.add_argument(
             "--alpha-edge",
             default="off",
-            choices=["off", "feather", "cover"],
-            help="Native-alpha .mov clipped-border handling: off | feather (Option 1: AE Linear Wipe + Render) | cover (Option 2: Auto-Zoom Cover)",
+            choices=["off", "hybrid", "feather", "cover"],
+            help="Alpha/cutout clipped-border handling: off | hybrid (Cover side entries & half-body zooms + Feather minor brushes) | feather (Option 1) | cover (Option 2)",
         )
         p.add_argument("--fps", type=float, default=0.0, help="Output FPS (0 = native; e.g. 25 to deduplicate 30 fps .mov)")
         p.add_argument("--noraw-anchor", default="floor", choices=["floor", "hip"], help="Anchor mode for no-RAW stabilization")

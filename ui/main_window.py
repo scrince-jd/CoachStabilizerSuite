@@ -45,6 +45,7 @@ from core.alpha_edges import (
     ALPHA_EDGE_MODES,
     apply_alpha_edge_mitigation,
     apply_directional_bgr_feather,
+    target_supports_edge_mitigation,
 )
 from core.auto_tune import compute_auto_conf_threshold, format_auto_summary
 from core.engines import (
@@ -103,7 +104,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app_dir: str):
         super().__init__()
         self.app_dir = app_dir
-        self.setWindowTitle("Coach Stabilizer Suite v1.20 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
+        self.setWindowTitle("Coach Stabilizer Suite v1.21 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
         self.resize(1420, 860)
         self.setStyleSheet(DARK_QSS)
         self.setAcceptDrops(True)
@@ -283,10 +284,12 @@ class MainWindow(QMainWindow):
             self.cmb_alpha_edge.addItem(lbl, k)
         self.cmb_alpha_edge.setCurrentIndex(self.cmb_alpha_edge.findData("off"))
         self.cmb_alpha_edge.setToolTip(
-            "Only applies to target videos with a native alpha channel (e.g. .mov ProRes 4444).\n"
+            "Only applies to native-alpha (.mov ProRes 4444) or cutout coach targets.\n"
             "• Off: keeps 1:1 reference framing.\n"
-            "• Option 1 (Feather): softens clipped borders via dynamic AE Linear Wipe (.jsx) & video render.\n"
-            "• Option 2 (Cover): smoothly zooms in just enough to push clipped borders off-canvas (works in .txt, .jsx & render)."
+            "• Smart Hybrid (Recommended): uses Auto-Zoom Cover ONLY for side entries & half-body zooms, "
+            "and soft Edge Feather for minor shoe/hand grazes (no abrupt zooms!).\n"
+            "• Option 1 (Feather): softens all clipped borders via dynamic AE Linear Wipe (.jsx) & render.\n"
+            "• Option 2 (Cover): zooms in to push every clipped border off-canvas (.txt, .jsx & render)."
         )
         self.cmb_alpha_edge.currentIndexChanged.connect(self._on_alpha_edge_changed)
         self.lbl_alpha_edge = QLabel("Alpha .mov edge:")
@@ -878,8 +881,9 @@ class MainWindow(QMainWindow):
             return
         mode = self.cmb_alpha_edge.currentData()
         vpath = self.current_result.video_target_path
-        if mode != "off" and (not vpath or not os.path.exists(vpath) or not has_alpha_channel(vpath)):
-            self._log("Alpha edge mode applies only to target videos with a native alpha channel (.mov / alpha .webm).")
+        supported, _ = target_supports_edge_mitigation(vpath) if vpath else (False, "")
+        if mode != "off" and not supported:
+            self._log("Alpha edge mode applies only to native-alpha or cutout coach targets (.mov / alpha .webm / cutout .mp4).")
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -1551,7 +1555,9 @@ class MainWindow(QMainWindow):
                     vis_txt = f" | Vis: {res.visibilities[idx_rel] * 100:.0f}%"
                 hud += f" | Corner Pin 3D | ZNCC: {cf:.3f}{vis_txt}"
             a_mode = getattr(res, "alpha_edge_mode", "off")
-            if a_mode == "feather":
+            if a_mode == "hybrid":
+                hud += " | Alpha: Smart Hybrid"
+            elif a_mode == "feather":
                 hud += " | Alpha: Feather"
             elif a_mode == "cover":
                 hud += " | Alpha: Cover"

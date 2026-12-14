@@ -555,7 +555,11 @@ def smooth_homography_local(
         # En mapas con ruido alto, SG directo elimina picos atípicos amplificados por palanca.
         fn_sr = _savgol_adaptive_1d if adaptive_sr else _savgol_1d
         fn_sh = _savgol_adaptive_1d if adaptive_sh else _savgol_1d
-        fn_g = _savgol_adaptive_1d if adaptive_g else _savgol_1d
+        fn_g = (
+            _savgol_adaptive_1d
+            if adaptive_g
+            else (lambda y, w, p: _savgol_adaptive_1d(y, w, p, k_sig=12.0))
+        )
         if win_scale_rot >= 5:
             log_s[sl] = fn_sr(log_s[sl], win_scale_rot, 2)
             theta[sl] = fn_sr(theta[sl], win_scale_rot, 2)
@@ -565,8 +569,8 @@ def smooth_homography_local(
             u11[sl] = fn_sh(u11[sl], win_shear, 2)
         if win_persp >= 5:
             # Limpiar impulsos aislados de 1 solo frame en perspectiva `g` (ej. BubblesKids f=25)
-            # que el SG adaptativo conservaría por superar 4.5*sigma cuando sus vecinos están planos.
-            if adaptive_g and (b1 - b0) >= 7:
+            # que el SG adaptativo conservaría por superar k_sig*sigma cuando sus vecinos están planos.
+            if (b1 - b0) >= 7:
                 for col_g in (0, 1):
                     gv = g[sl, col_g].copy()
                     sg_loc = max(estimate_noise_sigma(gv), 1e-7)

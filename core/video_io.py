@@ -149,6 +149,7 @@ def detect_reference_mask_mode(path: str, meta: Optional[VideoMeta] = None) -> T
                 fc = meta.frame_count if (meta is not None and meta.frame_count > 0) else 0
                 cands = [int(fc * 0.20), int(fc * 0.45), int(fc * 0.70)] if fc >= 30 else [0]
                 border_bgr = []
+                top_black_fracs = []
                 for fi in cands:
                     if fi > 0:
                         cap.set(cv2.CAP_PROP_POS_FRAMES, fi)
@@ -161,21 +162,23 @@ def detect_reference_mask_mode(path: str, meta: Optional[VideoMeta] = None) -> T
                     top_strip = fr[:bh, ::2].reshape(-1, 3)
                     left_strip = fr[bh : int(h * 0.75) : 2, :bw].reshape(-1, 3)
                     right_strip = fr[bh : int(h * 0.75) : 2, w - bw :].reshape(-1, 3)
+                    top_black_fracs.append(float(np.mean(np.max(top_strip, axis=1) <= 24)))
                     border_bgr.append(np.vstack([top_strip, left_strip, right_strip]))
-                    if len(border_bgr) >= 2:
+                    if len(border_bgr) >= 3:
                         break
                 if border_bgr:
                     pts = np.vstack(border_bgr)
                     hsv = cv2.cvtColor(pts.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
                     max_c = np.max(pts, axis=1)
                     frac_black = float(np.mean(max_c <= 24))
+                    med_top_black = float(np.median(top_black_fracs)) if top_black_fracs else frac_black
                     frac_green = float(np.mean((hsv[:, 0] >= 35) & (hsv[:, 0] <= 86) & (hsv[:, 1] >= 80) & (hsv[:, 2] >= 40)))
                     frac_cyan = float(np.mean((hsv[:, 0] >= 80) & (hsv[:, 0] <= 108) & (hsv[:, 1] >= 80) & (hsv[:, 2] >= 50) & (pts[:, 0] >= 100) & (pts[:, 1] >= 100) & (pts[:, 2] <= 80)))
                     if frac_green >= 0.72:
                         out = ("chroma_green", "Green chroma key")
                     elif frac_cyan >= 0.72:
                         out = ("chroma_cyan", "Cyan chroma key")
-                    elif frac_black >= 0.72:
+                    elif frac_black >= 0.72 and med_top_black >= 0.94:
                         out = ("auto_black", "Black background")
                     else:
                         out = ("auto_black", "Full frame / non-packed")

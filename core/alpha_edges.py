@@ -12,19 +12,45 @@ except Exception:
 
 from .ae_export import TrackResult
 from .filters import corners_to_homography, detect_cut_indices, detect_homography_cuts
-from .video_io import FFmpegAlphaReader, has_alpha_channel, probe_video
+from .video_io import (
+    FFmpegAlphaReader,
+    detect_reference_mask_mode,
+    exact_seek_capture,
+    extract_rgb_and_mask,
+    has_alpha_channel,
+    looks_like_reference_video,
+    probe_video,
+)
 
 
 ALPHA_EDGE_MODES: Dict[str, str] = {
     "off": "Off (Keep 1:1 reference framing)",
-    "feather": "Option 1: Dynamic Edge Feather (AE .jsx + Render)",
-    "cover": "Option 2: Auto-Zoom Cover (Push clipped edges to border)",
+    "hybrid": "Smart Hybrid: Cover side entries & half-body zooms + Feather minor cuts (Recommended)",
+    "feather": "Option 1: Dynamic Edge Feather only (AE .jsx + Render)",
+    "cover": "Option 2: Full Auto-Zoom Cover (All clipped edges)",
 }
 
 # Edge ordering everywhere: 0=Left, 1=Right, 2=Top, 3=Bottom
 EDGE_NAMES: Tuple[str, str, str, str] = ("Left", "Right", "Top", "Bottom")
 # After Effects ADBE Linear Wipe angles (0° = Bottom->Top, 90° = Left->Right, 180° = Top->Bottom, 270° = Right->Left)
 AE_LINEAR_WIPE_ANGLES: Tuple[float, float, float, float] = (90.0, 270.0, 180.0, 0.0)
+
+
+def target_supports_edge_mitigation(video_path: str) -> Tuple[bool, str]:
+    """
+    Returns `(supported, mask_mode)` for clipped-border mitigation:
+      - Native alpha videos (.mov ProRes 4444, alpha .webm): `(True, "mov_alpha")`
+      - Cutout videos on solid black/chroma (e.g. CoAlpha .mp4): `(True, det_mode)`
+      - Full-scene opaque videos: `(False, "")`
+    """
+    if not video_path or not os.path.exists(video_path):
+        return False, ""
+    if has_alpha_channel(video_path):
+        return True, "mov_alpha"
+    if looks_like_reference_video(video_path):
+        det_m, _ = detect_reference_mask_mode(video_path)
+        return True, det_m
+    return False, ""
 
 
 def _max_filter_1d(arr: np.ndarray, radius: int) -> np.ndarray:
@@ -69,10 +95,29 @@ def _result_homography_at(result: TrackResult, idx: int) -> np.ndarray:
     )
 
 
+def compute_warp_scales(result: TrackResult) -> np.ndarray:
+    """Per-frame linear warp scale sqrt(warped_area / (W*H)) of the stabilized transform."""
+    n = result.num_frames
+    if n == 0:
+        return np.zeros((0,), dtype=np.float64)
+    if result.kind == "transform_2d":
+        return np.maximum(0.05, np.abs(result.data[:, 2].astype(np.float64)) / 100.0)
+    W, H = float(max(result.width, 1)), float(max(result.height, 1))
+    # Corners order: [UL, UR, LL, LR] -> quad area = 0.5*(|v1 x v2| + |v3 x v4|)
+    ul = result.data[:, 0]
+    ur = result.data[:, 1]
+    ll = result.data[:, 2]
+    lr = result.data[:, 3]
+    a1 = np.abs((ur[:, 0] - ul[:, 0]) * (ll[:, 1] - ul[:, 1]) - (ur[:, 1] - ul[:, 1]) * (ll[:, 0] - ul[:, 0]))
+    a2 = np.abs((ll[:, 0] - lr[:, 0]) * (ur[:, 1] - lr[:, 1]) - (ll[:, 1] - lr[:, 1]) * (ur[:, 0] - lr[:, 0]))
+    area = 0.5 * (a1 + a2)
+    return np.sqrt(np.maximum(area, 1.0) / (W * H))
+
+
 def _detect_result_cuts(result: TrackResult) -> List[int]:
     """
     Detects only true discontinuous camera cuts (ignores fast continuous zooms/pans)
-    so Option 1 / Option 2 dilation envelopes never step-jump mid-zoom.
+    so Option 1 / Option 2 / Hybrid dilation envelopes never step-jump mid-zoom.
     """
     n = result.num_frames
     if n < 6:
@@ -91,7 +136,6 @@ def _detect_result_cuts(result: TrackResult) -> List[int]:
         raw_cuts = detect_homography_cuts(Hs, pivs, pos_thr=140.0, scale_thr=0.18, rot_thr_deg=12.0)
     else:
         raw_cuts = detect_cut_indices(result.data, sensitivity=0.35)
-    # Collapse burst detections within < 5 frames into a single cut boundary
     cleaned: List[int] = []
     for c in sorted(int(x) for x in raw_cuts if 0 < int(x) < n):
         if not cleaned or (c - cleaned[-1]) >= 5:
@@ -108,16 +152,21 @@ def scan_alpha_border_touches(
     fps: float = 25.0,
     work_w: int = 320,
     alpha_thresh: int = 64,
+    mask_mode: str = "",
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, object]:
     """
-    Scans a native-alpha target video (.mov / .webm) at low resolution (default 320x180)
-    and records, per frame and per border (L, R, T, B), whether opaque coach pixels touch
-    that border plus the active contact segment [u0, u1] in output pixel coordinates.
+    Scans a native-alpha (.mov / alpha .webm) or cutout (.mp4 black/chroma) target video
+    at low resolution (default 320x180) and records per-frame border contact info:
+      - touch_mask (N, 4) bool: whether foreground touches (L, R, T, B)
+      - touch_px (N, 4) float32: solid contact length in output pixels along (L, R, T, B)
+      - touch_spans (N, 4, 2) float32: [u0, u1] active contact extent in output pixels
+      - coach_bbox (N, 4) float32: [x0, y0, x1, y1] foreground bbox in output pixels
     """
     n = int(num_frames)
     W, H = int(width), int(height)
     touch_mask = np.zeros((n, 4), dtype=bool)
+    touch_px = np.zeros((n, 4), dtype=np.float32)
     touch_spans = np.full((n, 4, 2), -1.0, dtype=np.float32)
     coach_bbox = np.full((n, 4), -1.0, dtype=np.float32)
 
@@ -129,79 +178,119 @@ def scan_alpha_border_touches(
             "num_frames": n,
             "width": W,
             "height": H,
+            "mask_mode": mask_mode or "mov_alpha",
             "touch_mask": touch_mask,
+            "touch_px": touch_px,
             "touch_spans": touch_spans,
             "coach_bbox": coach_bbox,
             "sx": 1.0,
             "sy": 1.0,
         }
 
+    eff_mask_mode = mask_mode
+    if not eff_mask_mode:
+        _, eff_mask_mode = target_supports_edge_mitigation(video_path)
+    eff_mask_mode = eff_mask_mode or "mov_alpha"
+
     meta = probe_video(video_path)
     aw = max(64, min(int(work_w), int(meta.width or W)))
     ah = max(36, int(round(aw * float(meta.height or H) / max(float(meta.width or W), 1.0))))
     sx = float(W) / float(aw)
     sy = float(H) / float(ah)
-    resample = abs(float(meta.fps or fps) - float(fps)) > 0.05
+    fps_src = float(meta.fps or fps)
+    resample = abs(fps_src - float(fps)) > 0.05
 
     min_px_v = max(3, int(round(ah * 0.022)))
     min_px_h = max(4, int(round(aw * 0.0125)))
 
     if log_cb:
-        log_cb(f"Scanning native alpha borders ({n} frames @ {aw}x{ah})...")
+        kind_lbl = "native alpha" if eff_mask_mode == "mov_alpha" else f"cutout ({eff_mask_mode})"
+        log_cb(f"Scanning {kind_lbl} borders ({n} frames @ {aw}x{ah})...")
 
-    ard = FFmpegAlphaReader(
-        video_path,
-        meta.width,
-        meta.height,
-        start_sec=float(start_sec),
-        out_fps=(float(fps) if resample else 0.0),
-        out_size=(aw, ah),
-        threads=4,
-        duration_sec=(n + 4) / max(float(fps), 1e-6),
-    )
-    try:
-        for i in range(n):
-            ok, _, alp = ard.read()
-            if not ok or alp is None:
-                break
-            fg = alp > alpha_thresh
-            if not np.any(fg):
-                continue
+    def _record_fg(i: int, fg: np.ndarray):
+        if not np.any(fg):
+            return
+        ys_all = np.where(np.any(fg, axis=1))[0]
+        xs_all = np.where(np.any(fg, axis=0))[0]
+        coach_bbox[i] = [
+            float(xs_all[0]) * sx,
+            float(ys_all[0]) * sy,
+            float(xs_all[-1] + 1) * sx,
+            float(ys_all[-1] + 1) * sy,
+        ]
 
-            ys_all = np.where(np.any(fg, axis=1))[0]
-            xs_all = np.where(np.any(fg, axis=0))[0]
-            coach_bbox[i] = [
-                float(xs_all[0]) * sx,
-                float(ys_all[0]) * sy,
-                float(xs_all[-1] + 1) * sx,
-                float(ys_all[-1] + 1) * sy,
-            ]
+        bL = np.any(fg[:, :2], axis=1)
+        cL = int(bL.sum())
+        if cL >= min_px_v:
+            ys = np.where(bL)[0]
+            touch_mask[i, 0] = True
+            touch_px[i, 0] = float(cL) * sy
+            touch_spans[i, 0] = [float(ys[0]) * sy, float(ys[-1] + 1) * sy]
 
-            bL = np.any(fg[:, :2], axis=1)
-            if int(bL.sum()) >= min_px_v:
-                ys = np.where(bL)[0]
-                touch_mask[i, 0] = True
-                touch_spans[i, 0] = [float(ys[0]) * sy, float(ys[-1] + 1) * sy]
+        bR = np.any(fg[:, -2:], axis=1)
+        cR = int(bR.sum())
+        if cR >= min_px_v:
+            ys = np.where(bR)[0]
+            touch_mask[i, 1] = True
+            touch_px[i, 1] = float(cR) * sy
+            touch_spans[i, 1] = [float(ys[0]) * sy, float(ys[-1] + 1) * sy]
 
-            bR = np.any(fg[:, -2:], axis=1)
-            if int(bR.sum()) >= min_px_v:
-                ys = np.where(bR)[0]
-                touch_mask[i, 1] = True
-                touch_spans[i, 1] = [float(ys[0]) * sy, float(ys[-1] + 1) * sy]
+        bT = np.any(fg[:2, :], axis=0)
+        cT = int(bT.sum())
+        if cT >= min_px_h:
+            xs = np.where(bT)[0]
+            touch_mask[i, 2] = True
+            touch_px[i, 2] = float(cT) * sx
+            touch_spans[i, 2] = [float(xs[0]) * sx, float(xs[-1] + 1) * sx]
 
-            bT = np.any(fg[:2, :], axis=0)
-            if int(bT.sum()) >= min_px_h:
-                xs = np.where(bT)[0]
-                touch_mask[i, 2] = True
-                touch_spans[i, 2] = [float(xs[0]) * sx, float(xs[-1] + 1) * sx]
+        bB = np.any(fg[-2:, :], axis=0)
+        cB = int(bB.sum())
+        if cB >= min_px_h:
+            xs = np.where(bB)[0]
+            touch_mask[i, 3] = True
+            touch_px[i, 3] = float(cB) * sx
+            touch_spans[i, 3] = [float(xs[0]) * sx, float(xs[-1] + 1) * sx]
 
-            bB = np.any(fg[-2:, :], axis=0)
-            if int(bB.sum()) >= min_px_h:
-                xs = np.where(bB)[0]
-                touch_mask[i, 3] = True
-                touch_spans[i, 3] = [float(xs[0]) * sx, float(xs[-1] + 1) * sx]
-    finally:
-        ard.release()
+    if eff_mask_mode == "mov_alpha":
+        ard = FFmpegAlphaReader(
+            video_path,
+            meta.width,
+            meta.height,
+            start_sec=float(start_sec),
+            out_fps=(float(fps) if resample else 0.0),
+            out_size=(aw, ah),
+            threads=4,
+            duration_sec=(n + 4) / max(float(fps), 1e-6),
+        )
+        try:
+            for i in range(n):
+                ok, _, alp = ard.read()
+                if not ok or alp is None:
+                    break
+                _record_fg(i, alp > alpha_thresh)
+        finally:
+            ard.release()
+    else:
+        cap = cv2.VideoCapture(video_path)
+        try:
+            base_src = int(round(float(start_sec) * fps_src))
+            exact_seek_capture(cap, base_src)
+            src_pos = 0
+            for i in range(n):
+                if resample:
+                    tgt_pos = int(round((i / max(float(fps), 1e-6)) * fps_src))
+                    while src_pos < tgt_pos:
+                        if not cap.grab():
+                            break
+                        src_pos += 1
+                ok, fr = cap.read()
+                if not ok or fr is None:
+                    break
+                src_pos += 1
+                _, mk = extract_rgb_and_mask(fr, mask_mode=eff_mask_mode, target_size=(aw, ah))
+                _record_fg(i, mk > 127)
+        finally:
+            cap.release()
 
     return {
         "video_path": os.path.abspath(video_path),
@@ -210,7 +299,9 @@ def scan_alpha_border_touches(
         "num_frames": n,
         "width": W,
         "height": H,
+        "mask_mode": eff_mask_mode,
         "touch_mask": touch_mask,
+        "touch_px": touch_px,
         "touch_spans": touch_spans,
         "coach_bbox": coach_bbox,
         "sx": sx,
@@ -302,6 +393,193 @@ def compute_exposed_edge_gaps(
     return gaps, edge_coords, warped_centers
 
 
+# ------------------ Smart Hybrid Span Classifier ------------------
+
+def _estimate_stabilized_body_metrics(
+    result: TrackResult,
+    edge_scan: Dict[str, object],
+) -> Tuple[bool, float, float]:
+    """
+    Estimates the stabilized coach's normal floor Y-coordinate (`floor_y`) and full-body
+    height (`body_h`) from frames where neither top nor bottom borders are touched.
+    Used to distinguish genuine half-body/leg zooms (cut well above `floor_y`) from
+    minor shoe/sole grazes near the floor line regardless of camera framing height.
+    """
+    n = result.num_frames
+    H = float(max(result.height, 1))
+    cb = edge_scan.get("coach_bbox")
+    tm = edge_scan.get("touch_mask")
+    if cb is None or tm is None or n == 0:
+        return False, H * 0.93, H * 0.65
+    cb_arr = np.asarray(cb, dtype=np.float64)
+    tm_arr = np.asarray(tm, dtype=bool)
+    m = min(n, len(cb_arr), len(tm_arr))
+    if m == 0:
+        return False, H * 0.93, H * 0.65
+
+    unt = (cb_arr[:m, 3] > cb_arr[:m, 1] + 0.08 * H) & (~tm_arr[:m, 2]) & (~tm_arr[:m, 3])
+    idx = np.where(unt)[0]
+    if len(idx) < 15:
+        return False, H * 0.93, H * 0.65
+
+    step = max(1, len(idx) // 350)
+    fy: List[float] = []
+    bh: List[float] = []
+    for i in idx[::step]:
+        Hm = _result_homography_at(result, int(i))
+        if not np.all(np.isfinite(Hm)):
+            continue
+        cx = 0.5 * (cb_arr[i, 0] + cb_arr[i, 2])
+        pts = cv2.perspectiveTransform(
+            np.array([[[cx, cb_arr[i, 1]], [cx, cb_arr[i, 3]]]], dtype=np.float64), Hm
+        ).reshape(2, 2)
+        if np.all(np.isfinite(pts)) and pts[1, 1] > pts[0, 1] + 0.08 * H:
+            fy.append(float(pts[1, 1]))
+            bh.append(float(pts[1, 1] - pts[0, 1]))
+
+    if len(fy) < 12:
+        return False, H * 0.93, H * 0.65
+    floor_y = float(np.median(fy))
+    body_h = max(0.25 * H, float(np.median(bh)))
+    return True, floor_y, body_h
+
+
+def classify_clipped_spans_for_hybrid(
+    gaps: np.ndarray,
+    edge_coords: np.ndarray,
+    edge_scan: Dict[str, object],
+    warp_scales: np.ndarray,
+    width: int,
+    height: int,
+    fps: float = 25.0,
+    cuts: Optional[List[int]] = None,
+    trigger_px: float = 1.5,
+    body_metrics: Optional[Tuple[bool, float, float]] = None,
+) -> Tuple[np.ndarray, np.ndarray, List[Dict[str, object]]]:
+    """
+    Classifies every contiguous clipped border span into:
+      - `cover_mask` (N, 4) bool: genuine side entries/exits (Left/Right) or sustained
+        half-body/leg zooms (Bottom, cut >= 8% of full-body height above the floor line)
+        -> handled cleanly by Option 2 (Auto-Zoom Cover).
+      - `feather_mask` (N, 4) bool: minor shoe/sole grazes near the floor, raised hands,
+        brief fingertip touches, or short edge brushes -> handled smoothly by Option 1
+        (Edge Feather) without causing abrupt zooms.
+    """
+    n = int(gaps.shape[0])
+    cover_mask = np.zeros((n, 4), dtype=bool)
+    feather_mask = np.zeros((n, 4), dtype=bool)
+    reports: List[Dict[str, object]] = []
+    if n == 0:
+        return cover_mask, feather_mask, reports
+
+    W, H = float(max(width, 1)), float(max(height, 1))
+    touch_spans = np.asarray(edge_scan.get("touch_spans", np.full((n, 4, 2), -1.0)), dtype=np.float64)
+    if "touch_px" in edge_scan:
+        touch_px = np.asarray(edge_scan["touch_px"], dtype=np.float64)
+    else:
+        touch_px = np.maximum(0.0, touch_spans[:, :, 1] - touch_spans[:, :, 0])
+
+    has_bm, floor_y, body_h = body_metrics if body_metrics is not None else (False, H * 0.93, H * 0.65)
+
+    valid_cuts = sorted({int(c) for c in (cuts or []) if 0 < int(c) < n})
+    bounds = [0] + valid_cuts + [n]
+    bridge_f = max(4, int(round(0.20 * max(fps, 1.0))))
+    min_side_dur = max(5, int(round(0.20 * max(fps, 1.0))))
+    min_bot_dur = max(10, int(round(0.40 * max(fps, 1.0))))
+    min_top_dur = max(12, int(round(0.48 * max(fps, 1.0))))
+
+    for k in range(4):
+        for b0, b1 in zip(bounds[:-1], bounds[1:]):
+            idx = np.where(gaps[b0:b1, k] > float(trigger_px))[0]
+            if len(idx) == 0:
+                continue
+            spans: List[List[int]] = []
+            for rel_i in idx:
+                fi = b0 + int(rel_i)
+                if not spans or fi > spans[-1][1] + bridge_f:
+                    spans.append([fi, fi])
+                else:
+                    spans[-1][1] = fi
+
+            for a, b in spans:
+                sl = slice(a, b + 1)
+                act = gaps[sl, k] > float(trigger_px)
+                g_act = gaps[sl, k][act]
+                dur = b - a + 1
+                n_act = int(np.sum(act))
+                g_max = float(np.max(g_act))
+                g_p80 = float(np.percentile(g_act, 80))
+                tc_act = touch_px[sl, k][act] if a < len(touch_px) else np.zeros(1)
+                tc_max = float(np.max(tc_act)) if len(tc_act) else 0.0
+                sp_act = np.maximum(0.0, touch_spans[sl, k, 1] - touch_spans[sl, k, 0])[act] if a < len(touch_spans) else np.zeros(1)
+                sp_max = float(np.max(sp_act)) if len(sp_act) else 0.0
+                ws_min = float(np.min(warp_scales[sl][act])) if len(warp_scales) >= b + 1 else 1.0
+
+                cut_body_pct = 0.0
+                is_cover = False
+                reason = "minor_brush"
+                if k in (0, 1):  # LEFT / RIGHT — Side entry or exit
+                    if tc_max >= 0.14 * H and n_act >= min_side_dur and g_max >= 0.018 * W and ws_min <= 1.25:
+                        is_cover = True
+                        reason = "side_entry"
+                elif k == 3:  # BOTTOM — Half-body / leg zoom vs shoe-sole graze near floor
+                    yb_act = edge_coords[sl, 3][act]
+                    yb_min = float(np.min(yb_act))
+                    yb_p20 = float(np.percentile(yb_act, 20))
+                    cut_max_frac = (floor_y - yb_min) / max(body_h, 1.0)
+                    cut_p80_frac = (floor_y - yb_p20) / max(body_h, 1.0)
+                    cut_body_pct = 100.0 * cut_max_frac
+                    if has_bm:
+                        if (
+                            cut_max_frac >= 0.080
+                            and cut_p80_frac >= 0.060
+                            and g_max >= 0.070 * H
+                            and n_act >= min_bot_dur
+                            and (tc_max >= 0.075 * H or sp_max >= 0.10 * H)
+                            and ws_min <= 0.94
+                        ):
+                            is_cover = True
+                            reason = "half_body_zoom"
+                    else:
+                        if (
+                            g_max >= 0.105 * H
+                            and g_p80 >= 0.085 * H
+                            and n_act >= min_bot_dur
+                            and (tc_max >= 0.075 * H or sp_max >= 0.10 * H)
+                            and ws_min <= 0.93
+                        ):
+                            is_cover = True
+                            reason = "half_body_zoom"
+                else:  # TOP — Default feather unless extreme sustained ceiling drop-in
+                    if g_max >= 0.14 * H and n_act >= min_top_dur and tc_max >= 0.14 * W and ws_min <= 0.90:
+                        is_cover = True
+                        reason = "top_drop_in"
+
+                if is_cover:
+                    cover_mask[sl, k] = True
+                else:
+                    feather_mask[sl, k] = True
+
+                reports.append({
+                    "side": EDGE_NAMES[k],
+                    "side_idx": k,
+                    "start": a,
+                    "end": b,
+                    "dur": dur,
+                    "n_act": n_act,
+                    "gap_max": round(g_max, 1),
+                    "gap_p80": round(g_p80, 1),
+                    "tc_max": round(tc_max, 1),
+                    "span_max": round(sp_max, 1),
+                    "warp_s_min": round(ws_min, 3),
+                    "cut_body_pct": round(cut_body_pct, 1),
+                    "action": "cover" if is_cover else "feather",
+                    "reason": reason,
+                })
+
+    return cover_mask, feather_mask, reports
+
+
 # ------------------ Option 1: Edge-Aware Dynamic Feather ------------------
 
 def compute_option1_feather_schedule(
@@ -318,8 +596,11 @@ def compute_option1_feather_schedule(
       shape (N, 4, 2) float32 -> [comp_pct, feather_px] for (Left, Right, Top, Bottom).
 
     - Untouched frames (outside smooth fade ramps) have exact [0.0, 0.0].
-    - Whenever an edge is active, `comp_pct = 100 * (0.52 * feather_px) / dim_len` so the
-      hard .mov border always reaches 0% alpha (no visible seam even during fade-in/out).
+    - Feather width adapts smoothly to exposure depth: minor shoe/hand grazes get a
+      tighter fade (~36-55 px) that removes the hard line without washing out ankles/hands,
+      while deep cutoffs scale up to the full feather band (~80-104 px).
+    - Whenever active, `comp_pct = 100 * (0.52 * feather_px) / dim_len` so the hard .mov
+      border always reaches 0% alpha (zero visible seam even during fade-in/out).
     """
     n = int(gaps.shape[0])
     sched = np.zeros((n, 4, 2), dtype=np.float32)
@@ -343,10 +624,12 @@ def compute_option1_feather_schedule(
 
     for k in range(4):
         g = np.asarray(gaps[:, k], dtype=np.float64)
-        # Strength ramps continuously from 0 at trigger_px to 1 at trigger_px + 25 px
-        raw_s = np.clip((g - float(trigger_px)) / 25.0, 0.0, 1.0)
-        # Ensure even a small 2..25px exposed cut gets at least 0.45 strength so the seam vanishes
-        raw_s = np.where(g > float(trigger_px), np.maximum(raw_s, 0.45), 0.0)
+        # Adaptive strength: minor grazes (~2..75px) get 0.45..0.72x feather; deep cuts (>=130px) get 1.0x
+        raw_s = np.where(
+            g > float(trigger_px),
+            np.clip(0.45 + 0.55 * (g - float(trigger_px)) / (0.12 * dims[k]), 0.45, 1.0),
+            0.0,
+        )
         if float(np.max(raw_s)) <= 1e-6:
             continue
 
@@ -357,7 +640,6 @@ def compute_option1_feather_schedule(
                 continue
             env = _max_filter_1d(seg, rad)
             seg_sm = _gaussian_1d(env, sig, truncate=3.5)
-            # Guarantee smooth envelope covers every active frame cleanly
             res = np.maximum(0.0, seg - seg_sm)
             if float(np.max(res)) > 1e-4:
                 seg_sm = np.minimum(1.0, seg_sm + 1.02 * _gaussian_1d(_max_filter_1d(res, max(2, rad // 2)), max(1.0, sig * 0.5)))
@@ -418,7 +700,7 @@ def apply_directional_bgr_feather(
     frame_bgr: np.ndarray,
     frame_feather: np.ndarray,
 ) -> np.ndarray:
-    """Applies directional edge feather over black directly on a BGR preview frame."""
+    """Applies directional edge feather over black directly on a BGR preview/cutout frame."""
     if frame_feather is None or not np.any(frame_feather[:, 0] > 1e-4):
         return frame_bgr
     h, w = frame_bgr.shape[:2]
@@ -453,14 +735,6 @@ def compute_option2_cover_transforms(
     Computes Option 2 (Auto-Zoom Cover) isotropic 2D post-reframe C(i) = (s[i], tx[i], ty[i])
     composed on top of H(i) -> H_out(i) = C(i) @ H(i):
         (x', y') = (s * x + tx, s * y + ty)
-
-    Properties:
-    - Exact identity (s=1, tx=0, ty=0) on untouched shots and outside smooth ramps.
-    - Respects camera cuts (never pre-zooms across a hard cut).
-    - Uses minimal opposite-border-anchored scale (e.g. top-anchored when bottom is cut,
-      keeping heads/raised hands inside the frame; left-anchored when right is cut).
-    - Guarantees zero exposed clipped edge pixels (up to `max_scale` cap) with C-infinity
-      dilation + Gaussian envelope smoothing.
     """
     n = int(gaps.shape[0])
     s_out = np.ones(n, dtype=np.float64)
@@ -474,7 +748,6 @@ def compute_option2_cover_transforms(
     s_cap = float(max(1.0, max_scale))
     trig = float(max(0.1, trigger_px))
 
-    # 1. Per-frame exact minimum scale s_req[i] and preferred anchor (ax, ay)
     s_req = np.ones(n, dtype=np.float64)
     p_eff = np.zeros((n, 4), dtype=np.float64)
     for k in range(4):
@@ -528,18 +801,14 @@ def compute_option2_cover_transforms(
         env = _max_filter_1d(log_req, rad)
         log_sm = _gaussian_1d(env, sig, truncate=4.0)
 
-        # Residual smooth upper-envelope enforcement so log_sm >= log_req everywhere
         res = np.maximum(0.0, log_req - log_sm)
         if float(np.max(res)) > 1e-5:
             add = 1.02 * _gaussian_1d(_max_filter_1d(res, rad2), sig2, truncate=4.0)
             log_sm = np.minimum(np.log(s_cap), log_sm + add)
-        # Final micro-floor (never dips below exact log_req due to numerical rounding)
         log_sm = np.minimum(np.log(s_cap), np.maximum(log_sm, log_req))
-        # Clean sub-0.02% Gaussian tails back to exact 1.0
         log_sm[log_sm < 2e-4] = 0.0
         s_seg = np.exp(log_sm)
 
-        # 2. Smooth dominant anchor (ax, ay) in [0, W] x [0, H] -> tx = (1 - s) * ax, ty = (1 - s) * ay
         cx_seg = np.clip(warped_centers[b0:b1, 0], 0.25 * W, 0.75 * W)
         cy_seg = np.clip(warped_centers[b0:b1, 1], 0.25 * H, 0.75 * H)
 
@@ -596,7 +865,6 @@ def compute_option2_cover_transforms(
         tx_seg = (1.0 - s_seg) * ax_sm
         ty_seg = (1.0 - s_seg) * ay_sm
 
-        # 3. Guarantee feasibility intervals [tx_lo, tx_hi] & [ty_lo, ty_hi] smoothly (zero peeking!)
         dtx_pos = np.zeros(m, dtype=np.float64)
         dtx_neg = np.zeros(m, dtype=np.float64)
         dty_pos = np.zeros(m, dtype=np.float64)
@@ -641,7 +909,6 @@ def compute_option2_cover_transforms(
         if float(np.max(dty_neg)) > 1e-4:
             ty_seg -= np.maximum(dty_neg, 1.01 * _gaussian_1d(_max_filter_1d(dty_neg, rad2), sig2))
 
-        # Clamp back to no-new-edge-exposure bounds [ (1-s)*W, 0 ] x [ (1-s)*H, 0 ] and zero on s==1
         tx_seg = np.where(s_seg > 1.0 + 1e-6, np.clip(tx_seg, (1.0 - s_seg) * W, 0.0), 0.0)
         ty_seg = np.where(s_seg > 1.0 + 1e-6, np.clip(ty_seg, (1.0 - s_seg) * H, 0.0), 0.0)
 
@@ -683,17 +950,16 @@ def apply_alpha_edge_mitigation(
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, object]:
     """
-    Applies Option 1 ('feather'), Option 2 ('cover'), or 'off' to a TrackResult whose
-    target video has a native alpha channel.
+    Applies 'hybrid' (Smart Cover + Feather), 'feather' (Option 1), 'cover' (Option 2),
+    or 'off' to a TrackResult whose target video is a native-alpha or cutout coach video.
 
-    Preserves `result.pre_edge_data` so switching between 'off', 'feather', and 'cover'
-    is lossless and instant (reusing `result.alpha_edge_cache`).
+    Preserves `result.pre_edge_data` so switching modes live is lossless and instant
+    (reusing `result.alpha_edge_cache`).
     """
     mode_key = (mode or "off").strip().lower()
     if mode_key not in ALPHA_EDGE_MODES:
         mode_key = "off"
 
-    # Restore pre-edge baseline if a previous alpha-edge mitigation modified result.data
     if result.pre_edge_data is not None and result.pre_edge_data.shape == result.data.shape:
         result.data = result.pre_edge_data.copy()
     else:
@@ -708,12 +974,12 @@ def apply_alpha_edge_mitigation(
             result.auto_info.pop("alpha_edge_summary", None)
         return {"mode": "off", "exposed_frames": 0}
 
-    # Allow synthetic/pre-supplied edge_scan in unit tests; otherwise enforce native alpha target only
     if edge_scan is None:
         vpath = result.video_target_path
-        if not vpath or not os.path.exists(vpath) or not has_alpha_channel(vpath):
+        supported, det_mask_mode = target_supports_edge_mitigation(vpath)
+        if not supported:
             if log_cb:
-                log_cb("Alpha edge mitigation skipped: target video has no native alpha channel.")
+                log_cb("Alpha edge mitigation skipped: target video is a full scene without alpha/cutout background.")
             if result.auto_info is not None:
                 result.auto_info["alpha_edge_mode"] = "off"
                 result.auto_info.pop("alpha_edge_summary", None)
@@ -737,6 +1003,7 @@ def apply_alpha_edge_mitigation(
                 height=result.height,
                 start_sec=result.start_target_sec,
                 fps=result.fps,
+                mask_mode=det_mask_mode,
                 log_cb=log_cb,
             )
             result.alpha_edge_cache = edge_scan
@@ -768,6 +1035,75 @@ def apply_alpha_edge_mitigation(
             "active_frames": active_frames,
             "active_sides": active_sides,
             "max_gap_before": max_gap_before,
+            "summary": summary_txt,
+        }
+    elif mode_key == "hybrid":
+        warp_scales = compute_warp_scales(result)
+        body_metrics = _estimate_stabilized_body_metrics(result, edge_scan)
+        cover_mask, feather_mask, span_reports = classify_clipped_spans_for_hybrid(
+            gaps,
+            edge_coords,
+            edge_scan,
+            warp_scales,
+            result.width,
+            result.height,
+            fps=result.fps,
+            cuts=cuts,
+            body_metrics=body_metrics,
+        )
+        gaps_cover = np.where(cover_mask, gaps, 0.0)
+        s, tx, ty = compute_option2_cover_transforms(
+            gaps_cover,
+            edge_coords,
+            warped_centers,
+            result.width,
+            result.height,
+            fps=result.fps,
+            cuts=cuts,
+            pad_px=pad_px,
+            max_scale=max_scale,
+        )
+        result.data = apply_cover_transforms_to_data(result.data, result.kind, s, tx, ty)
+        gaps_after_cover, _, _ = compute_exposed_edge_gaps(result, edge_scan)
+        sched = compute_option1_feather_schedule(
+            gaps_after_cover, result.width, result.height, fps=result.fps, cuts=cuts
+        )
+        result.edge_feather = sched if float(np.max(sched[:, :, 0])) > 0.01 else None
+        result.alpha_edge_mode = "hybrid"
+
+        n_cover_raw = int(np.sum(np.any(cover_mask & (gaps > 1.5), axis=1)))
+        n_zoomed = int(np.sum(s > 1.0005))
+        s_max_used = float(np.max(s)) if len(s) else 1.0
+        cover_sides = [EDGE_NAMES[k] for k in range(4) if np.any(cover_mask[:, k])]
+        feath_sides = [EDGE_NAMES[k] for k in range(4) if float(np.max(sched[:, k, 0])) > 0.01]
+        n_feath = int(np.sum(np.any(sched[:, :, 0] > 0.01, axis=1)))
+        max_gap_on_cover = float(np.max(gaps_after_cover[cover_mask])) if np.any(cover_mask) else 0.0
+
+        parts = []
+        if n_zoomed > 0:
+            parts.append(f"Cover {n_cover_raw}F->{n_zoomed}F ({', '.join(cover_sides)}, max {s_max_used:.2f}x)")
+        if n_feath > 0:
+            parts.append(f"Feather {n_feath}F ({', '.join(feath_sides)})")
+        summary_txt = (
+            "Smart Hybrid: " + " + ".join(parts)
+            if parts
+            else "Smart Hybrid: 0 clipped edges exposed (1:1 untouched)"
+        )
+        info = {
+            "mode": "hybrid",
+            "exposed_frames": n_exposed,
+            "cover_frames": n_cover_raw,
+            "zoomed_frames": n_zoomed,
+            "cover_sides": cover_sides,
+            "feather_frames": n_feath,
+            "feather_sides": feath_sides,
+            "max_scale_used": s_max_used,
+            "max_gap_before": max_gap_before,
+            "max_gap_after_cover": max_gap_on_cover,
+            "scale_curve": s,
+            "tx_curve": tx,
+            "ty_curve": ty,
+            "span_reports": span_reports,
             "summary": summary_txt,
         }
     else:  # "cover"
