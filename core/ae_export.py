@@ -30,8 +30,9 @@ class TrackResult:
     visibilities: Optional[np.ndarray] = None  # (N,) fracción visible del coach dentro del encuadre [0..1]
     sync_score: int = 0
     auto_info: Dict[str, object] = field(default_factory=dict)  # Resumen de auto-calibración (v1.5)
-    alpha_edge_mode: str = "off"               # off | feather | cover (native-alpha targets only, v1.20)
+    alpha_edge_mode: str = "off"               # off | hybrid | feather | cover (alpha/cutout targets only, v1.22)
     edge_feather: Optional[np.ndarray] = None  # (N, 4, 2) float32 [comp_pct, feather_px] for (L, R, T, B)
+    edge_feather_spans: Optional[np.ndarray] = None  # (N, 4, 2) float32 [u0, u1] localized contact spans in px
     pre_edge_data: Optional[np.ndarray] = None # Smoothed data before Option 2 cover reframe
     alpha_edge_cache: Optional[Dict[str, object]] = None  # Cached low-res alpha border scan
 
@@ -43,6 +44,7 @@ class TrackResult:
         self.data = self.raw_data.copy()
         self.pre_edge_data = None
         self.edge_feather = None
+        self.edge_feather_spans = None
         self.alpha_edge_mode = "off"
 
 

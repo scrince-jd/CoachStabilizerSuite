@@ -150,15 +150,16 @@ def scan_alpha_border_touches(
     height: int,
     start_sec: float = 0.0,
     fps: float = 25.0,
-    work_w: int = 320,
-    alpha_thresh: int = 64,
+    work_w: int = 640,
+    alpha_thresh: int = 215,
     mask_mode: str = "",
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, object]:
     """
     Scans a native-alpha (.mov / alpha .webm) or cutout (.mp4 black/chroma) target video
-    at low resolution (default 320x180) and records per-frame border contact info:
-      - touch_mask (N, 4) bool: whether foreground touches (L, R, T, B)
+    at 640x360 and records per-frame solid-body border contact info (strictly ignoring outer
+    translucent coach glow halos by testing only the outer 1-pixel frame edge with high opacity):
+      - touch_mask (N, 4) bool: whether solid foreground touches (L, R, T, B)
       - touch_px (N, 4) float32: solid contact length in output pixels along (L, R, T, B)
       - touch_spans (N, 4, 2) float32: [u0, u1] active contact extent in output pixels
       - coach_bbox (N, 4) float32: [x0, y0, x1, y1] foreground bbox in output pixels
@@ -172,6 +173,7 @@ def scan_alpha_border_touches(
 
     if n <= 0 or not video_path or not os.path.exists(video_path):
         return {
+            "scan_ver": 2,
             "video_path": video_path,
             "start_sec": float(start_sec),
             "fps": float(fps),
@@ -200,14 +202,14 @@ def scan_alpha_border_touches(
     fps_src = float(meta.fps or fps)
     resample = abs(fps_src - float(fps)) > 0.05
 
-    min_px_v = max(3, int(round(ah * 0.022)))
-    min_px_h = max(4, int(round(aw * 0.0125)))
+    min_px_v = max(6, int(round(ah * 0.025)))
+    min_px_h = max(8, int(round(aw * 0.015)))
 
     if log_cb:
         kind_lbl = "native alpha" if eff_mask_mode == "mov_alpha" else f"cutout ({eff_mask_mode})"
-        log_cb(f"Scanning {kind_lbl} borders ({n} frames @ {aw}x{ah})...")
+        log_cb(f"Scanning {kind_lbl} borders ({n} frames @ {aw}x{ah}, solid α>{alpha_thresh})...")
 
-    def _record_fg(i: int, fg: np.ndarray):
+    def _record_fg(i: int, fg: np.ndarray, solid_edge: Optional[np.ndarray] = None):
         if not np.any(fg):
             return
         ys_all = np.where(np.any(fg, axis=1))[0]
@@ -219,7 +221,11 @@ def scan_alpha_border_touches(
             float(ys_all[-1] + 1) * sy,
         ]
 
-        bL = np.any(fg[:, :2], axis=1)
+        # Test ONLY the strict 1-pixel outer border row/column on solid high-opacity pixels
+        # so translucent outer coach glow halos (15-25px outside the body) NEVER false-trigger.
+        se = fg if solid_edge is None else solid_edge
+
+        bL = se[:, 0]
         cL = int(bL.sum())
         if cL >= min_px_v:
             ys = np.where(bL)[0]
@@ -227,7 +233,7 @@ def scan_alpha_border_touches(
             touch_px[i, 0] = float(cL) * sy
             touch_spans[i, 0] = [float(ys[0]) * sy, float(ys[-1] + 1) * sy]
 
-        bR = np.any(fg[:, -2:], axis=1)
+        bR = se[:, -1]
         cR = int(bR.sum())
         if cR >= min_px_v:
             ys = np.where(bR)[0]
@@ -235,7 +241,7 @@ def scan_alpha_border_touches(
             touch_px[i, 1] = float(cR) * sy
             touch_spans[i, 1] = [float(ys[0]) * sy, float(ys[-1] + 1) * sy]
 
-        bT = np.any(fg[:2, :], axis=0)
+        bT = se[0, :]
         cT = int(bT.sum())
         if cT >= min_px_h:
             xs = np.where(bT)[0]
@@ -243,7 +249,7 @@ def scan_alpha_border_touches(
             touch_px[i, 2] = float(cT) * sx
             touch_spans[i, 2] = [float(xs[0]) * sx, float(xs[-1] + 1) * sx]
 
-        bB = np.any(fg[-2:, :], axis=0)
+        bB = se[-1, :]
         cB = int(bB.sum())
         if cB >= min_px_h:
             xs = np.where(bB)[0]
@@ -267,7 +273,8 @@ def scan_alpha_border_touches(
                 ok, _, alp = ard.read()
                 if not ok or alp is None:
                     break
-                _record_fg(i, alp > alpha_thresh)
+                solid = alp > alpha_thresh
+                _record_fg(i, solid, solid)
         finally:
             ard.release()
     else:
@@ -287,12 +294,19 @@ def scan_alpha_border_touches(
                 if not ok or fr is None:
                     break
                 src_pos += 1
-                _, mk = extract_rgb_and_mask(fr, mask_mode=eff_mask_mode, target_size=(aw, ah))
-                _record_fg(i, mk > 127)
+                rgb_s, mk = extract_rgb_and_mask(fr, mask_mode=eff_mask_mode, target_size=(aw, ah))
+                fg_m = mk > 127
+                if eff_mask_mode == "auto_black":
+                    # Exclude faint outer glow halo on black-background cutouts
+                    solid_m = fg_m & (np.max(rgb_s, axis=2) > 42)
+                else:
+                    solid_m = fg_m
+                _record_fg(i, fg_m, solid_m)
         finally:
             cap.release()
 
     return {
+        "scan_ver": 2,
         "video_path": os.path.abspath(video_path),
         "start_sec": float(start_sec),
         "fps": float(fps),
@@ -518,8 +532,13 @@ def classify_clipped_spans_for_hybrid(
                 cut_body_pct = 0.0
                 is_cover = False
                 reason = "minor_brush"
-                if k in (0, 1):  # LEFT / RIGHT — Side entry or exit
-                    if tc_max >= 0.14 * H and n_act >= min_side_dur and g_max >= 0.018 * W and ws_min <= 1.25:
+                if k in (0, 1):  # LEFT / RIGHT — Side entry or exit (exclude extreme >42%W center-crossing corner fly-ins)
+                    if (
+                        tc_max >= 0.14 * H
+                        and n_act >= min_side_dur
+                        and 0.018 * W <= g_max <= 0.42 * W
+                        and ws_min <= 1.25
+                    ):
                         is_cover = True
                         reason = "side_entry"
                 elif k == 3:  # BOTTOM — Half-body / leg zoom vs shoe-sole graze near floor
@@ -588,19 +607,18 @@ def compute_option1_feather_schedule(
     height: int,
     fps: float = 25.0,
     cuts: Optional[List[int]] = None,
-    feather_frac: float = 0.075,
+    feather_frac: float = 0.032,
     trigger_px: float = 1.5,
 ) -> np.ndarray:
     """
-    Computes Option 1 (Dynamic Edge Feather) per-frame schedule:
+    Computes Option 1 (Dynamic Edge Feather) per-frame schedule (v1.22 tightened):
       shape (N, 4, 2) float32 -> [comp_pct, feather_px] for (Left, Right, Top, Bottom).
 
     - Untouched frames (outside smooth fade ramps) have exact [0.0, 0.0].
-    - Feather width adapts smoothly to exposure depth: minor shoe/hand grazes get a
-      tighter fade (~36-55 px) that removes the hard line without washing out ankles/hands,
-      while deep cutoffs scale up to the full feather band (~80-104 px).
-    - Whenever active, `comp_pct = 100 * (0.52 * feather_px) / dim_len` so the hard .mov
-      border always reaches 0% alpha (zero visible seam even during fade-in/out).
+    - Feather band stays surgical and tight: minor grazes get ~14-22 px and deeper cutoffs
+      cap at ~36 px (T/B) / ~42 px (L/R) so ankles, shoes, and non-clipped limbs stay crisp.
+    - Wipe center sits at `0.64 * feather_px` (`d <= 0.14 * feather_px` is strict 0% alpha),
+      eliminating the hard .mov border completely even under bicubic warp/AE Corner Pin.
     """
     n = int(gaps.shape[0])
     sched = np.zeros((n, 4, 2), dtype=np.float32)
@@ -609,25 +627,25 @@ def compute_option1_feather_schedule(
 
     W, H = float(max(width, 1)), float(max(height, 1))
     max_feather = (
-        max(40.0, min(140.0, W * feather_frac * 0.72)),  # Left (~104px at 1920)
-        max(40.0, min(140.0, W * feather_frac * 0.72)),  # Right
-        max(36.0, min(120.0, H * feather_frac)),         # Top (~81px at 1080)
-        max(36.0, min(120.0, H * feather_frac)),         # Bottom
+        max(18.0, min(46.0, W * feather_frac * 0.68)),  # Left (~42px at 1920)
+        max(18.0, min(46.0, W * feather_frac * 0.68)),  # Right
+        max(16.0, min(38.0, H * feather_frac)),         # Top (~35px at 1080)
+        max(16.0, min(38.0, H * feather_frac)),         # Bottom
     )
     dims = (W, W, H, H)
 
-    rad = max(3, int(round(0.20 * max(fps, 1.0))))
-    sig = max(1.5, 0.10 * max(fps, 1.0))
+    rad = max(2, int(round(0.16 * max(fps, 1.0))))
+    sig = max(1.2, 0.08 * max(fps, 1.0))
 
     valid_cuts = sorted({int(c) for c in (cuts or []) if 0 < int(c) < n})
     bounds = [0] + valid_cuts + [n]
 
     for k in range(4):
         g = np.asarray(gaps[:, k], dtype=np.float64)
-        # Adaptive strength: minor grazes (~2..75px) get 0.45..0.72x feather; deep cuts (>=130px) get 1.0x
+        # Tight adaptive strength: minor grazes (~2..35px) get 0.38..0.60x (~14-22px); deep cuts cap at 1.0x (~35-42px)
         raw_s = np.where(
             g > float(trigger_px),
-            np.clip(0.45 + 0.55 * (g - float(trigger_px)) / (0.12 * dims[k]), 0.45, 1.0),
+            np.clip(0.38 + 0.62 * (g - float(trigger_px)) / (0.14 * dims[k]), 0.38, 1.0),
             0.0,
         )
         if float(np.max(raw_s)) <= 1e-6:
@@ -643,11 +661,12 @@ def compute_option1_feather_schedule(
             res = np.maximum(0.0, seg - seg_sm)
             if float(np.max(res)) > 1e-4:
                 seg_sm = np.minimum(1.0, seg_sm + 1.02 * _gaussian_1d(_max_filter_1d(res, max(2, rad // 2)), max(1.0, sig * 0.5)))
-            seg_sm[seg_sm < 0.008] = 0.0
+            seg_sm[seg_sm < 0.012] = 0.0
             sm[b0:b1] = np.clip(seg_sm, 0.0, 1.0)
 
         f_px = sm * max_feather[k]
-        comp_pct = np.where(f_px > 0.5, 100.0 * (0.52 * f_px) / dims[k], 0.0)
+        # 0.64 * f_px puts a 0.14 * f_px (~2.5-5.5px) strict 0% alpha dead-zone right at the hard cut border
+        comp_pct = np.where(f_px > 0.5, 100.0 * (0.64 * f_px) / dims[k], 0.0)
         f_px = np.where(f_px > 0.5, f_px, 0.0)
         sched[:, k, 0] = comp_pct.astype(np.float32)
         sched[:, k, 1] = f_px.astype(np.float32)
@@ -655,13 +674,74 @@ def compute_option1_feather_schedule(
     return sched
 
 
+def compute_feather_spans(
+    touch_spans: np.ndarray,
+    sched: np.ndarray,
+    width: int,
+    height: int,
+    fps: float = 25.0,
+    cuts: Optional[List[int]] = None,
+) -> np.ndarray:
+    """
+    Propagates and dilates per-frame border contact spans [u0, u1] across active feather ramps
+    so rendered/preview feathering applies strictly around the clipped coach segment without
+    blurring other coaches or non-touching limbs near the same border.
+    Returns (N, 4, 2) float32; [-1, -1] means full-border fallback.
+    """
+    n = int(sched.shape[0])
+    out = np.full((n, 4, 2), -1.0, dtype=np.float32)
+    if n == 0 or touch_spans is None or len(touch_spans) == 0:
+        return out
+    m = min(n, len(touch_spans))
+    ts = np.asarray(touch_spans[:m], dtype=np.float64)
+    # Lateral dimension perpendicular to each edge: L/R -> H, T/B -> W
+    lat_dims = (float(height), float(height), float(width), float(width))
+    rad = max(4, int(round(0.28 * max(fps, 1.0))))
+    valid_cuts = sorted({int(c) for c in (cuts or []) if 0 < int(c) < m})
+    bounds = [0] + valid_cuts + [m]
+
+    for k in range(4):
+        act = sched[:m, k, 0] > 0.01
+        if not np.any(act):
+            continue
+        has_sp = ts[:, k, 1] > ts[:, k, 0]
+        if not np.any(has_sp):
+            continue
+        for b0, b1 in zip(bounds[:-1], bounds[1:]):
+            seg_act = act[b0:b1]
+            if not np.any(seg_act):
+                continue
+            seg_has = has_sp[b0:b1]
+            if not np.any(seg_has):
+                continue
+            u0 = np.where(seg_has, ts[b0:b1, k, 0], lat_dims[k])
+            u1 = np.where(seg_has, ts[b0:b1, k, 1], 0.0)
+            # Temporal min on u0 (= -max(-u0)) and max on u1 so ramps cover full contact extent
+            u0_dil = -_max_filter_1d(-u0, rad)
+            u1_dil = _max_filter_1d(u1, rad)
+            ok_d = seg_act & (u1_dil > u0_dil)
+            if np.any(ok_d):
+                # Fill any tail ramp frames slightly outside `rad` via nearest valid span in segment
+                v_idx = np.where(ok_d)[0]
+                xs_s = np.arange(b1 - b0, dtype=np.float64)
+                u0_f = np.interp(xs_s, v_idx, u0_dil[v_idx])
+                u1_f = np.interp(xs_s, v_idx, u1_dil[v_idx])
+                sel = np.where(seg_act)[0]
+                out[b0 + sel, k, 0] = np.clip(u0_f[sel], 0.0, lat_dims[k]).astype(np.float32)
+                out[b0 + sel, k, 1] = np.clip(u1_f[sel], 0.0, lat_dims[k]).astype(np.float32)
+    return out
+
+
 def apply_directional_alpha_feather(
     alpha_u8: np.ndarray,
     frame_feather: np.ndarray,
+    frame_spans: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """
-    Multiplies a uint8 alpha channel (H, W) by the smooth directional feather ramps
+    Multiplies a uint8 alpha channel (H, W) by tight, seam-free directional feather ramps
     matching After Effects ADBE Linear Wipe for frame_feather shape (4, 2) [comp_pct, feather_px].
+    When `frame_spans` (4, 2) [u0, u1] is provided, feathering is localized strictly around the
+    clipped segment [u0, u1] with a smooth lateral blend so untouched limbs/coaches stay crisp.
     """
     if frame_feather is None or not np.any(frame_feather[:, 0] > 1e-4):
         return alpha_u8
@@ -675,6 +755,7 @@ def apply_directional_alpha_feather(
         if comp_pct <= 1e-4 and feather_px <= 1e-4:
             continue
         dim_len = float(w if k in (0, 1) else h)
+        lat_len = float(h if k in (0, 1) else w)
         center = (comp_pct / 100.0) * dim_len
         half_f = max(feather_px * 0.5, 1.0)
         if k == 0:  # LEFT
@@ -688,10 +769,35 @@ def apply_directional_alpha_feather(
 
         t = np.clip((d - (center - half_f)) / (2.0 * half_f), 0.0, 1.0)
         ramp = t * t * (3.0 - 2.0 * t)
-        if k in (0, 1):
-            out_f *= ramp[None, :]
+
+        # Optional lateral localization to clipped segment [u0, u1]
+        use_lat = (
+            frame_spans is not None
+            and len(frame_spans) > k
+            and float(frame_spans[k, 1]) > float(frame_spans[k, 0]) + 1.0
+        )
+        if use_lat:
+            # Scale span if alpha_u8 resolution differs from full output resolution
+            u0 = float(frame_spans[k, 0])
+            u1 = float(frame_spans[k, 1])
+            pad_lat = max(20.0, min(36.0, feather_px * 0.9))
+            blend_lat = max(24.0, min(42.0, feather_px * 1.1))
+            u_coord = np.arange(int(lat_len), dtype=np.float32) + 0.5
+            # Smooth lateral weight = 1 inside [u0 - pad, u1 + pad], smoothly decaying to 0 over blend_lat
+            t_lo = np.clip((u_coord - (u0 - pad_lat - blend_lat)) / blend_lat, 0.0, 1.0)
+            t_hi = np.clip(((u1 + pad_lat + blend_lat) - u_coord) / blend_lat, 0.0, 1.0)
+            lat_w = (t_lo * t_lo * (3.0 - 2.0 * t_lo)) * (t_hi * t_hi * (3.0 - 2.0 * t_hi))
+            if k in (0, 1):
+                # ramp: (w,), lat_w: (h,) -> 2D multiplier = 1 - lat_w * (1 - ramp)
+                out_f *= (1.0 - lat_w[:, None] * (1.0 - ramp[None, :]))
+            else:
+                # ramp: (h,), lat_w: (w,)
+                out_f *= (1.0 - lat_w[None, :] * (1.0 - ramp[:, None]))
         else:
-            out_f *= ramp[:, None]
+            if k in (0, 1):
+                out_f *= ramp[None, :]
+            else:
+                out_f *= ramp[:, None]
 
     return np.clip(np.rint(out_f), 0, 255).astype(np.uint8)
 
@@ -699,13 +805,14 @@ def apply_directional_alpha_feather(
 def apply_directional_bgr_feather(
     frame_bgr: np.ndarray,
     frame_feather: np.ndarray,
+    frame_spans: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Applies directional edge feather over black directly on a BGR preview/cutout frame."""
     if frame_feather is None or not np.any(frame_feather[:, 0] > 1e-4):
         return frame_bgr
     h, w = frame_bgr.shape[:2]
     mask = np.full((h, w), 255, dtype=np.uint8)
-    mask = apply_directional_alpha_feather(mask, frame_feather)
+    mask = apply_directional_alpha_feather(mask, frame_feather, frame_spans=frame_spans)
     return np.clip(frame_bgr.astype(np.float32) * (mask.astype(np.float32)[:, :, None] / 255.0), 0, 255).astype(np.uint8)
 
 
@@ -966,6 +1073,7 @@ def apply_alpha_edge_mitigation(
         result.pre_edge_data = result.data.copy()
 
     result.edge_feather = None
+    result.edge_feather_spans = None
     result.alpha_edge_mode = "off"
 
     if mode_key == "off" or result.num_frames == 0:
@@ -989,6 +1097,7 @@ def apply_alpha_edge_mitigation(
         abs_p = os.path.abspath(vpath)
         if (
             isinstance(cache, dict)
+            and int(cache.get("scan_ver", 0)) >= 2
             and cache.get("video_path") == abs_p
             and int(cache.get("num_frames", -1)) == result.num_frames
             and abs(float(cache.get("start_sec", -1.0)) - float(result.start_target_sec)) < 1e-4
@@ -1020,7 +1129,13 @@ def apply_alpha_edge_mitigation(
         sched = compute_option1_feather_schedule(
             gaps, result.width, result.height, fps=result.fps, cuts=cuts
         )
-        result.edge_feather = sched if float(np.max(sched[:, :, 0])) > 0.01 else None
+        has_f = float(np.max(sched[:, :, 0])) > 0.01
+        result.edge_feather = sched if has_f else None
+        result.edge_feather_spans = (
+            compute_feather_spans(edge_scan.get("touch_spans"), sched, result.width, result.height, fps=result.fps, cuts=cuts)
+            if has_f
+            else None
+        )
         result.alpha_edge_mode = "feather"
         active_sides = [EDGE_NAMES[k] for k in range(4) if float(np.max(sched[:, k, 0])) > 0.01]
         active_frames = int(np.sum(np.any(sched[:, :, 0] > 0.01, axis=1)))
@@ -1068,7 +1183,13 @@ def apply_alpha_edge_mitigation(
         sched = compute_option1_feather_schedule(
             gaps_after_cover, result.width, result.height, fps=result.fps, cuts=cuts
         )
-        result.edge_feather = sched if float(np.max(sched[:, :, 0])) > 0.01 else None
+        has_f = float(np.max(sched[:, :, 0])) > 0.01
+        result.edge_feather = sched if has_f else None
+        result.edge_feather_spans = (
+            compute_feather_spans(edge_scan.get("touch_spans"), sched, result.width, result.height, fps=result.fps, cuts=cuts)
+            if has_f
+            else None
+        )
         result.alpha_edge_mode = "hybrid"
 
         n_cover_raw = int(np.sum(np.any(cover_mask & (gaps > 1.5), axis=1)))

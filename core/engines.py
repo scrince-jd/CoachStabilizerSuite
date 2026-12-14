@@ -93,6 +93,7 @@ class JobConfig:
     respect_cuts: bool = True
     auto_repair_bad: bool = True
     alpha_edge_mode: str = "off"          # off | hybrid | feather | cover (alpha/cutout targets only, v1.21)
+    inverted_mask_track: bool = False     # internal: True when target is alpha/cutout tracked against full-scene ref
 
     # Exportación directa opcional (para cola de tareas)
     ae_lang: str = "en"
@@ -225,14 +226,28 @@ def _invert_track_result_to_target(
                 H_inv_r /= float(H_inv_r[2, 2])
                 H_out = S_r2t @ H_inv_r @ S_t2r
                 H_out /= float(H_out[2, 2])
-                out[i] = cv2.perspectiveTransform(src_c, H_out).reshape(4, 2)
+                c_out = cv2.perspectiveTransform(src_c, H_out).reshape(4, 2)
+                if (not np.all(np.isfinite(c_out))) or float(np.max(np.abs(c_out))) > 12.0 * float(max(W_t, H_t)):
+                    raise np.linalg.LinAlgError("singular corner blow-up")
+                out[i] = c_out
                 if has_piv:
                     pv = S_r2t @ (H_inv_r @ np.array([float(res.pivots[i, 0]), float(res.pivots[i, 1]), 1.0], dtype=np.float64))
                     if abs(pv[2]) > 1e-9:
                         piv_out[i, 0] = float(np.clip(pv[0] / pv[2], -0.5 * W_t, 1.5 * W_t))
                         piv_out[i, 1] = float(np.clip(pv[1] / pv[2], -0.5 * H_t, 1.5 * H_t))
             except np.linalg.LinAlgError:
-                out[i] = src_c.reshape(4, 2)
+                # Safe fallback: project around coach pivot to similarity before inverting
+                try:
+                    from .auto_tune import project_homography_local
+                    pv_r = (float(res.pivots[i, 0]), float(res.pivots[i, 1])) if has_piv else (W_r * 0.5, Hh_r * 0.5)
+                    H_sim_r = project_homography_local(Hm_r, pv_r, "similarity")
+                    H_inv_s = np.linalg.inv(H_sim_r)
+                    H_inv_s /= float(H_inv_s[2, 2])
+                    H_out_s = S_r2t @ H_inv_s @ S_t2r
+                    H_out_s /= float(H_out_s[2, 2])
+                    out[i] = cv2.perspectiveTransform(src_c, H_out_s).reshape(4, 2)
+                except Exception:
+                    out[i] = src_c.reshape(4, 2)
         res.raw_data = out.copy()
         res.data = out.copy()
         if has_piv:
@@ -292,6 +307,7 @@ def run_job(
             fine_res=min(cfg.fine_res, 640.0 / float(max(meta_orig_ref.width, 1))),
             start_target_sec=cfg.start_ref_sec,
             start_ref_sec=cfg.start_target_sec,
+            inverted_mask_track=True,
         )
         if log_cb:
             log_cb(
@@ -1217,6 +1233,7 @@ def render_result_video(
     out_ext = os.path.splitext(out_path)[1].lower()
     keep_alpha = bool(alpha_t and render_mode == "stabilized" and out_ext in (".mov", ".webm"))
     feather_sched = result.edge_feather if result.edge_feather is not None else None
+    feather_spans = getattr(result, "edge_feather_spans", None)
 
     exporter = VideoExporter(
         out_path,
@@ -1267,7 +1284,8 @@ def render_result_video(
                     if not ok_t:
                         break
                     if feather_sched is not None and i < len(feather_sched):
-                        a_t = apply_directional_alpha_feather(a_t, feather_sched[i])
+                        sp_i = feather_spans[i] if (feather_spans is not None and i < len(feather_spans)) else None
+                        a_t = apply_directional_alpha_feather(a_t, feather_sched[i], frame_spans=sp_i)
                     fr_t = composite_alpha_bgr(bgr_t, a_t, (0, 0, 0))
                     if keep_alpha:
                         a_out = a_t
@@ -1283,7 +1301,8 @@ def render_result_video(
                         break
                     src_pos += 1
                     if feather_sched is not None and i < len(feather_sched):
-                        fr_t = apply_directional_bgr_feather(fr_t, feather_sched[i])
+                        sp_i = feather_spans[i] if (feather_spans is not None and i < len(feather_spans)) else None
+                        fr_t = apply_directional_bgr_feather(fr_t, feather_sched[i], frame_spans=sp_i)
                 if cap_r is not None:
                     tgt_r = int(round((i / result.fps) * fps_r))
                     while ref_idx < tgt_r:

@@ -104,7 +104,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app_dir: str):
         super().__init__()
         self.app_dir = app_dir
-        self.setWindowTitle("Coach Stabilizer Suite v1.21 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
+        self.setWindowTitle("Coach Stabilizer Suite v1.22 — Auto-Calibrated 2D / 3D / JD Next Stabilizer")
         self.resize(1420, 860)
         self.setStyleSheet(DARK_QSS)
         self.setAcceptDrops(True)
@@ -1567,7 +1567,9 @@ class MainWindow(QMainWindow):
                 return f_t
             src_img = f_t
             if getattr(res, "edge_feather", None) is not None and idx_rel < len(res.edge_feather):
-                src_img = apply_directional_bgr_feather(src_img, res.edge_feather[idx_rel])
+                sp_arr = getattr(res, "edge_feather_spans", None)
+                sp_i = sp_arr[idx_rel] if (sp_arr is not None and idx_rel < len(sp_arr)) else None
+                src_img = apply_directional_bgr_feather(src_img, res.edge_feather[idx_rel], frame_spans=sp_i)
             if res.kind == "corner_pin_3d":
                 H = corners_to_homography(res.data[idx_rel], w, h)
                 return cv2.warpPerspective(src_img, H, (w, h), flags=cv2.INTER_LINEAR)

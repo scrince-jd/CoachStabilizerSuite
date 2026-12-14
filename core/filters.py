@@ -52,6 +52,8 @@ def is_valid_homography(
     h: int,
     max_persp: float = 0.003,
     max_area_ratio: float = 20.0,
+    min_area_ratio: float = 0.05,
+    check_inv: bool = False,
 ) -> bool:
     """Valida que H (3x3) sea finita, convexa, sin perspectiva extrema y con área razonable."""
     if H is None or H.shape != (3, 3) or not np.all(np.isfinite(H)) or abs(H[2, 2]) < 1e-6:
@@ -67,7 +69,27 @@ def is_valid_homography(
     if not cv2.isContourConvex(poly):
         return False
     area = cv2.contourArea(poly)
-    return (w * h * 0.05) <= area <= (w * h * float(max_area_ratio))
+    if not ((w * h * float(min_area_ratio)) <= area <= (w * h * float(max_area_ratio))):
+        return False
+    if check_inv:
+        try:
+            Hinv = np.linalg.inv(Hn)
+        except np.linalg.LinAlgError:
+            return False
+        if abs(Hinv[2, 2]) < 1e-6 or not np.all(np.isfinite(Hinv)):
+            return False
+        Hinv = Hinv / float(Hinv[2, 2])
+        if abs(Hinv[2, 0]) > max_persp or abs(Hinv[2, 1]) > max_persp:
+            return False
+        dst_i = cv2.perspectiveTransform(esq, Hinv)
+        if not np.all(np.isfinite(dst_i)):
+            return False
+        poly_i = dst_i.reshape(-1, 2).astype(np.float32)
+        if float(np.max(np.abs(poly_i))) > 12.0 * float(max(w, h)):
+            return False
+        if not cv2.isContourConvex(poly_i):
+            return False
+    return True
 
 
 def _numpy_savgol_1d(y: np.ndarray, window: int, polyorder: int) -> np.ndarray:
@@ -279,8 +301,8 @@ def detect_homography_cuts(
     for i in range(n - 1):
         lo = max(0, i - 4)
         hi = min(n - 1, i + 5)
-        neighbors = np.delete(dp[lo:hi], i - lo) if (hi - lo) > 1 else dp[lo:hi]
-        loc_v = float(np.median(neighbors)) if len(neighbors) else 0.0
+        nb_dp = np.delete(dp[lo:hi], i - lo) if (hi - lo) > 1 else dp[lo:hi]
+        loc_v = float(np.median(nb_dp)) if len(nb_dp) else 0.0
         is_pos_cut = dp[i] > max(pos_thr, 2.8 * loc_v + 15.0)
         is_sc_cut = dls[i] > scale_thr
         is_rot_cut = dr[i] > rot_thr_deg
@@ -354,6 +376,7 @@ def smooth_homography_local(
     adaptive_sr: bool = False,
     adaptive_sh: bool = False,
     adaptive_g: bool = False,
+    g_direct: bool = False,
 ) -> Tuple[np.ndarray, List[int], int]:
     """
     Repara y suaviza Corner Pin 3D / Afín en parámetros polares locales centrados en el coach:
@@ -462,26 +485,37 @@ def smooth_homography_local(
             if span_len >= 12:
                 sc_span = conf[i_s:i_e]
                 vs_span = vis[i_s:i_e]
+                is_edge_span = (i_s == 0) or (i_e == n)
+                min_med_c = 0.62 if is_edge_span else 0.64
+                min_p10_c = 0.54 if is_edge_span else 0.58
+                min_p10_v = 0.25 if is_edge_span else 0.85
                 if (
-                    float(np.median(sc_span)) >= 0.64
-                    and float(np.percentile(sc_span, 10)) >= 0.58
-                    and float(np.percentile(vs_span, 10)) >= 0.85
+                    float(np.median(sc_span)) >= min_med_c
+                    and float(np.percentile(sc_span, 10)) >= min_p10_c
+                    and float(np.percentile(vs_span, 10)) >= min_p10_v
                 ):
                     # Verificar continuidad en el borde con el frame bueno adyacente (sin salto de escala/pos/g)
                     cont_ok = True
                     for b_in, b_out in ((i_s, i_s - 1), (i_e - 1, i_e)):
                         if 0 <= b_out < n and good_pos[b_out]:
+                            sc_b = max(1.0, float(np.exp(log_s[b_in])), float(np.exp(log_s[b_out])))
                             dp_b = float(np.linalg.norm(p_hd[b_in] - p_hd[b_out]))
                             ds_b = abs(float(log_s[b_in] - log_s[b_out]))
                             dg_b = float(np.hypot(g[b_in, 0] - g[b_out, 0], g[b_in, 1] - g[b_out, 1]))
-                            if dp_b > 18.0 or ds_b > 0.022 or dg_b > 0.5e-4:
+                            max_dp_b = (24.0 * sc_b) if is_edge_span else 18.0
+                            max_ds_b = 0.08 if is_edge_span else 0.022
+                            max_dg_b = 1.2e-4 if is_edge_span else 0.5e-4
+                            if dp_b > max_dp_b or ds_b > max_ds_b or dg_b > max_dg_b:
                                 cont_ok = False
                                 break
                     # Verificar estabilidad temporal dentro del tramo (descarta siluetas ruidosas/erráticas)
                     if cont_ok and span_len >= 5:
                         acc_p = np.linalg.norm(p_hd[i_s + 2 : i_e] - 2.0 * p_hd[i_s + 1 : i_e - 1] + p_hd[i_s : i_e - 2], axis=1)
                         acc_s = np.abs(log_s[i_s + 2 : i_e] - 2.0 * log_s[i_s + 1 : i_e - 1] + log_s[i_s : i_e - 2])
-                        if float(np.median(acc_p)) <= 1.2 and float(np.median(acc_s)) <= 0.003:
+                        med_sc_sp = max(1.0, float(np.median(np.exp(log_s[i_s:i_e]))))
+                        max_ap = (2.2 * med_sc_sp) if is_edge_span else 1.2
+                        max_as = 0.008 if is_edge_span else 0.003
+                        if float(np.median(acc_p)) <= max_ap and float(np.median(acc_s)) <= max_as:
                             dim_kept[i_s:i_e] = True
             i_s = i_e
         if np.any(dim_kept):
@@ -543,6 +577,35 @@ def smooth_homography_local(
     # Suavizar por segmentos dentro del tramo activo (sin arrastrar a través del clamp de entrada/salida)
     # Savitzky-Golay adaptativo al ruido: limpia jitter sin redondear curvas ease-in-out nítidas.
     bounds = [first_act] + sorted(c for c in cuts if first_act < c <= last_act) + [last_act + 1]
+    fn_sr = _savgol_adaptive_1d if adaptive_sr else _savgol_1d
+    fn_sh = _savgol_adaptive_1d if adaptive_sh else _savgol_1d
+    if adaptive_g:
+        fn_g = _savgol_adaptive_1d
+    elif g_direct:
+        fn_g = _savgol_1d
+    else:
+        fn_g = lambda y, w, p: _savgol_adaptive_1d(y, w, p, k_sig=12.0)
+
+    # En mapas con ruido alto en `g` (`g_direct=True`), un zoom continuo muy rápido (>5%/F)
+    # puede fragmentar `bounds` en tramos de 2F donde `g` no se suavizaría; ignorar esos
+    # micro-cortes puramente de zoom continuo al suavizar `g` (sin alterar `cuts` ni mapas limpios).
+    if g_direct and cuts:
+        dls_all = np.abs(np.diff(log_s))
+        dr_all = np.abs(np.degrees(np.diff(theta)))
+        dp_all = np.linalg.norm(np.diff(p_hd, axis=0), axis=1)
+        g_cuts: List[int] = []
+        for fc in sorted(c for c in cuts if first_act < c <= last_act):
+            ic = fc - 1
+            lo_c, hi_c = max(0, ic - 4), min(len(dls_all), ic + 5)
+            nb_d = np.delete(dls_all[lo_c:hi_c], ic - lo_c) if (hi_c - lo_c) > 1 else dls_all[lo_c:hi_c]
+            med_d = float(np.median(nb_d)) if len(nb_d) else 0.0
+            is_cont_zoom = (dp_all[ic] <= 48.0) and (dr_all[ic] <= 3.5) and (dls_all[ic] <= 2.5 * med_d + 0.025)
+            if not is_cont_zoom:
+                g_cuts.append(fc)
+        bounds_g = [first_act] + g_cuts + [last_act + 1]
+    else:
+        bounds_g = bounds
+
     for b0, b1 in zip(bounds[:-1], bounds[1:]):
         if b1 - b0 < 5:
             continue
@@ -550,16 +613,6 @@ def smooth_homography_local(
         if win_pivot >= 5:
             p_hd[sl, 0] = _savgol_adaptive_1d(p_hd[sl, 0], win_pivot, 2)
             p_hd[sl, 1] = _savgol_adaptive_1d(p_hd[sl, 1], win_pivot, 2)
-        # En mapas 3D ultra-limpios (`adaptive_*=True`), SG adaptativo preserva sacudidas
-        # rápidas intencionales (ej. 12.5 Hz) y picos de inclinación sin redondeo.
-        # En mapas con ruido alto, SG directo elimina picos atípicos amplificados por palanca.
-        fn_sr = _savgol_adaptive_1d if adaptive_sr else _savgol_1d
-        fn_sh = _savgol_adaptive_1d if adaptive_sh else _savgol_1d
-        fn_g = (
-            _savgol_adaptive_1d
-            if adaptive_g
-            else (lambda y, w, p: _savgol_adaptive_1d(y, w, p, k_sig=12.0))
-        )
         if win_scale_rot >= 5:
             log_s[sl] = fn_sr(log_s[sl], win_scale_rot, 2)
             theta[sl] = fn_sr(theta[sl], win_scale_rot, 2)
@@ -567,7 +620,12 @@ def smooth_homography_local(
             u00[sl] = fn_sh(u00[sl], win_shear, 2)
             u01[sl] = fn_sh(u01[sl], win_shear, 2)
             u11[sl] = fn_sh(u11[sl], win_shear, 2)
-        if win_persp >= 5:
+
+    if win_persp >= 5:
+        for b0, b1 in zip(bounds_g[:-1], bounds_g[1:]):
+            if b1 - b0 < 5:
+                continue
+            sl = slice(b0, b1)
             # Limpiar impulsos aislados de 1 solo frame en perspectiva `g` (ej. BubblesKids f=25)
             # que el SG adaptativo conservaría por superar k_sig*sigma cuando sus vecinos están planos.
             if (b1 - b0) >= 7:
@@ -1116,6 +1174,8 @@ def apply_postprocess(
             result.pre_edge_data = None
         if hasattr(result, "edge_feather"):
             result.edge_feather = None
+        if hasattr(result, "edge_feather_spans"):
+            result.edge_feather_spans = None
         if hasattr(result, "alpha_edge_mode"):
             result.alpha_edge_mode = "off"
     n = base.shape[0]
@@ -1160,7 +1220,7 @@ def apply_postprocess(
             result.auto_info = info
             return [], 0
 
-        ad_sr = ad_sh = ad_g = False
+        ad_sr = ad_sh = ad_g = g_direct = False
         if preset_key == "auto":
             Hs = _corners_seq_to_hs(base, result.width, result.height)
             c_arr = (
@@ -1185,6 +1245,7 @@ def apply_postprocess(
             )
             wp, wsr, wsh, wg = auto3["piv"], auto3["sr"], auto3["sh"], auto3["g"]
             ad_sr, ad_sh, ad_g = auto3["ad_sr"], auto3["ad_sh"], auto3["ad_g"]
+            g_direct = bool((not ad_g) and float(auto3.get("sig_g_c", 0.0)) >= 1.75)
             info.update({
                 "win_3d": (wp, wsr, wsh, wg),
                 "ad_sr": ad_sr, "ad_sh": ad_sh, "ad_g": ad_g,
@@ -1201,7 +1262,7 @@ def apply_postprocess(
             visibilities=result.visibilities, conf_threshold=eff_conf,
             repair_bad=repair_bad, respect_cuts=respect_cuts,
             win_pivot=wp, win_scale_rot=wsr, win_shear=wsh, win_persp=wg,
-            adaptive_sr=ad_sr, adaptive_sh=ad_sh, adaptive_g=ad_g,
+            adaptive_sr=ad_sr, adaptive_sh=ad_sh, adaptive_g=ad_g, g_direct=g_direct,
         )
         result.data = out
         info["repaired"] = int(fixed)
